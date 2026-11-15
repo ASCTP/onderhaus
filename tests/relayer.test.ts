@@ -8,51 +8,12 @@ import {
   pollAttestation,
   relayerShare,
 } from "../src/relayer.js";
-
-const G = "GAUVTGIX55JJ5PX27CYDJ2T6E4KOGEZSDXW4A7UHPJ3GDOMLWDKY2USH";
-const C = "CANA7BI2BBCYBBKPLB4ZA4PGL4ELBWI6RR3SYGU5W2L6O2HQAJSQXUWX";
-const BODY_AMOUNT_OFFSET = 148 + 68;
-const HEADER_RECIPIENT_OFFSET = 76;
-const HEADER_DESTINATION_CALLER_OFFSET = 108;
-const BODY_MINT_RECIPIENT_OFFSET = 148 + 36;
-
-function writeBytes32(target: Buffer, offset: number, fill: number): void {
-  target.fill(fill, offset, offset + 32);
-}
-
-function writeU256(target: Buffer, offset: number, value: bigint): void {
-  for (let index = 0; index < 32; index += 1) {
-    target[offset + 31 - index] = Number((value >> BigInt(8 * index)) & 0xffn);
-  }
-}
-
-function buildHook(recipient: string, fee?: bigint, version = 0): Buffer {
-  const strkey = Buffer.from(recipient, "utf8");
-  const hook = Buffer.alloc(32 + strkey.length + (fee === undefined ? 0 : 16));
-  hook.writeUInt32BE(version, 24);
-  hook.writeUInt32BE(strkey.length, 28);
-  strkey.copy(hook, 32);
-  if (fee !== undefined) {
-    let value = fee;
-    for (let index = 15; index >= 0; index -= 1) {
-      hook[32 + strkey.length + index] = Number(value & 0xffn);
-      value >>= 8n;
-    }
-  }
-  return hook;
-}
-
-function buildMessage(hook: Buffer, amount = 5_000_000n): Buffer {
-  const message = Buffer.alloc(376 + hook.length);
-  message.writeUInt32BE(26, 4);
-  message.fill(0x07, 12, 44);
-  writeBytes32(message, HEADER_RECIPIENT_OFFSET, 0x11);
-  writeBytes32(message, HEADER_DESTINATION_CALLER_OFFSET, 0x22);
-  writeBytes32(message, BODY_MINT_RECIPIENT_OFFSET, 0x33);
-  writeU256(message, BODY_AMOUNT_OFFSET, amount);
-  hook.copy(message, 376);
-  return message;
-}
+import {
+  SETTLEMENT_CONTRACT as C,
+  STELLAR_ACCOUNT as G,
+  buildHook,
+  buildMessage,
+} from "./cctp-fixture.js";
 
 describe("parseSettlementMessage", () => {
   it("reads the amount, fee, and contract recipient from a settlement message", () => {

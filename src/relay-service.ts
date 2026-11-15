@@ -1,0 +1,377 @@
+import { formatFixed } from "./amounts.js";
+import {
+  AttestationPendingError,
+  PaymasterError,
+  PayoutBelowFloorError,
+  RelayRejectedError,
+  RelayerNotReadyError,
+  SettlementAlreadyIndexedError,
+  SettlementInProgressError,
+  UpstreamError,
+  ValidationError,
+} from "./errors.js";
+import type { RelayMetrics } from "./metrics.js";
+import {
+  RelayerError,
+  addressBytes32,
+  decodeMessageHex,
+  isZeroBytes32,
+  parseSettlementMessage,
+  pollAttestation,
+  relayerShare,
+} from "./relayer.js";
+
+const USDC_DECIMALS = 7;
+const BPS_DENOMINATOR = 10_000n;
+const BURN_HASH = /^0x[0-9a-fA-F]{64}$/;
+
+export interface SettlementContractConfig {
+  readonly usdc: string;
+  readonly treasury: string;
+  readonly token_messenger_minter: string;
+  readonly relayer_bps: number;
+  readonly max_fee_bps: number;
+}
+
+export interface SettlementReceipt {
+  readonly recipient: string;
+  readonly relayer: string;
+  readonly source_domain: number;
+  readonly nonce: Buffer;
+  readonly amount: bigint;
+  readonly fee: bigint;
+  readonly relayer_fee: bigint;
+  readonly treasury_fee: bigint;
+}
+
+export interface RelaySubmission {
+  readonly txHash: string;
+  readonly receipt: SettlementReceipt;
+  readonly ledger: number;
+  readonly ledgerClosedAt: string;
+  readonly feeChargedStroops?: bigint;
+}
+
+/**
+ * The chain operations the relay service needs. Keeping this narrow lets the service own
+ * the policy (target checks, payout floor, duplicate suppression) while the SDK-specific
+ * transaction code stays in one adapter.
+ */
+export interface RelayBackend {
+  readonly contractId: string;
+  readonly relayer: string;
+  readConfig(): Promise<SettlementContractConfig>;
+  checkReady(): Promise<{ readonly exists: boolean; readonly hasTrustline: boolean }>;
+  readBalanceStroops(): Promise<bigint>;
+  submit(messageHex: string, attestationHex: string): Promise<RelaySubmission>;
+}
+
+export interface RelayQuote {
+  readonly burnTxHash: string;
+  readonly contractId: string;
+  readonly relayer: string;
+  readonly sourceDomain: number;
+  readonly nonce: string;
+  readonly recipient: string;
+  readonly amount: bigint;
+  readonly fee: bigint;
+  readonly relayerFee: bigint;
+  readonly treasuryFee: bigint;
+  readonly minPayoutUnits: bigint;
+  readonly xlmBalanceStroops: bigint;
+  readonly messageHex: string;
+  readonly attestationHex: string;
+}
+
+export interface RelayResult extends RelaySubmission {
+  readonly quote: RelayQuote;
+}
+
+export interface SettlementRelayerOptions {
+  readonly backend: RelayBackend;
+  readonly sourceDomain: number;
+  readonly minPayoutUnits: bigint;
+  readonly xlmFloorStroops: bigint;
+  readonly sourceDecimals?: number;
+  readonly destinationDecimals?: number;
+  readonly pollIntervalMs?: number;
+  readonly pollTimeoutMs?: number;
+  readonly metrics?: RelayMetrics;
+  readonly pollAttestationImpl?: typeof pollAttestation;
+  readonly alreadyIndexed?: (sourceDomain: number, nonce: string) => boolean;
+  readonly onSettled?: (result: RelayResult) => void;
+}
+
+export class SettlementRelayer {
+  private readonly backend: RelayBackend;
+  private readonly sourceDomain: number;
+  private readonly minPayoutUnits: bigint;
+  private readonly xlmFloorStroops: bigint;
+  private readonly sourceDecimals: number;
+  private readonly destinationDecimals: number;
+  private readonly pollIntervalMs: number | undefined;
+  private readonly pollTimeoutMs: number | undefined;
+  private readonly metrics: RelayMetrics | undefined;
+  private readonly poll: typeof pollAttestation;
+  private readonly alreadyIndexed: ((sourceDomain: number, nonce: string) => boolean) | undefined;
+  private readonly onSettled: ((result: RelayResult) => void) | undefined;
+  private readonly inFlight = new Map<string, Promise<RelayResult>>();
+  private config: SettlementContractConfig | undefined;
+
+  constructor(options: SettlementRelayerOptions) {
+    this.backend = options.backend;
+    this.sourceDomain = options.sourceDomain;
+    this.minPayoutUnits = options.minPayoutUnits;
+    this.xlmFloorStroops = options.xlmFloorStroops;
+    this.sourceDecimals = options.sourceDecimals ?? 6;
+    this.destinationDecimals = options.destinationDecimals ?? 7;
+    this.pollIntervalMs = options.pollIntervalMs;
+    this.pollTimeoutMs = options.pollTimeoutMs;
+    this.metrics = options.metrics;
+    this.poll = options.pollAttestationImpl ?? pollAttestation;
+    this.alreadyIndexed = options.alreadyIndexed;
+    this.onSettled = options.onSettled;
+  }
+
+  /**
+   * Validates a burn and computes its payout without submitting anything. The CLI uses
+   * this to show the quote before spending XLM, and the HTTP path calls it inside relay().
+   */
+  async quote(burnTxHash: string): Promise<RelayQuote> {
+    if (!BURN_HASH.test(burnTxHash)) {
+      throw new ValidationError("burnTxHash must be a 0x-prefixed 32 byte transaction hash.");
+    }
+
+    const attestation = await this.attestationFor(burnTxHash);
+    const message = this.parseMessage(attestation.message);
+    if (message.sourceDomain !== this.sourceDomain) {
+      throw new RelayRejectedError(
+        `The burn is from source domain ${message.sourceDomain}, not the configured ${this.sourceDomain}.`,
+      );
+    }
+
+    await this.assertReady();
+    const config = await this.readConfig();
+    this.assertTargets(message, config);
+    const amount = scaleAmount(message.amount, this.sourceDecimals, this.destinationDecimals);
+    this.assertFeeWithinCeiling(message, config, amount);
+    const balance = await this.readBalance();
+    if (balance < this.xlmFloorStroops) {
+      throw new RelayerNotReadyError(
+        `The relayer account has ${formatFixed(balance, USDC_DECIMALS)} XLM, below the ${formatFixed(this.xlmFloorStroops, USDC_DECIMALS)} XLM floor.`,
+      );
+    }
+
+    const payout = relayerShare(message.fee, config.relayer_bps);
+    if (this.alreadyIndexed?.(message.sourceDomain, message.nonce)) {
+      throw new SettlementAlreadyIndexedError(
+        `Settlement ${message.sourceDomain}:${message.nonce} is already indexed.`,
+      );
+    }
+
+    return {
+      burnTxHash,
+      contractId: this.backend.contractId,
+      relayer: this.backend.relayer,
+      sourceDomain: message.sourceDomain,
+      nonce: message.nonce,
+      recipient: message.recipient,
+      amount,
+      fee: message.fee,
+      relayerFee: payout,
+      treasuryFee: message.fee - payout,
+      minPayoutUnits: this.minPayoutUnits,
+      xlmBalanceStroops: balance,
+      messageHex: attestation.message,
+      attestationHex: attestation.attestation,
+    };
+  }
+
+  /** Submits a previously quoted settlement. Enforces the relayer's payout floor. */
+  async settle(quote: RelayQuote): Promise<RelayResult> {
+    if (quote.relayerFee < this.minPayoutUnits) {
+      throw new PayoutBelowFloorError(
+        `The relayer payout ${formatFixed(quote.relayerFee, USDC_DECIMALS)} USDC is below the ${formatFixed(this.minPayoutUnits, USDC_DECIMALS)} USDC minimum.`,
+      );
+    }
+
+    let submitted: RelaySubmission;
+    try {
+      submitted = await this.backend.submit(quote.messageHex, quote.attestationHex);
+    } catch (err) {
+      if (err instanceof PaymasterError) throw err;
+      throw new UpstreamError(err instanceof Error ? err.message : String(err));
+    }
+
+    this.metrics?.recordSettlement({
+      amount: submitted.receipt.amount,
+      fee: submitted.receipt.fee,
+      relayerFee: submitted.receipt.relayer_fee,
+      treasuryFee: submitted.receipt.treasury_fee,
+    });
+    const result = { ...submitted, quote };
+    this.onSettled?.(result);
+    return result;
+  }
+
+  /**
+   * Quote and submit in one call, with a per-burn lock. The lock is process-local: it stops
+   * two HTTP callers from submitting duplicate transactions for the same burn while the
+   * first is in flight. The chain remains the final duplicate check.
+   */
+  async relay(burnTxHash: string): Promise<RelayResult> {
+    const key = burnTxHash.toLowerCase();
+    if (this.inFlight.has(key)) {
+      this.metrics?.recordRequest("settlement_in_progress");
+      throw new SettlementInProgressError(`Settlement of ${burnTxHash} is already in progress.`);
+    }
+
+    this.metrics?.begin();
+    const work = this.execute(burnTxHash);
+    this.inFlight.set(key, work);
+    return work;
+  }
+
+  private async execute(burnTxHash: string): Promise<RelayResult> {
+    try {
+      const quote = await this.quote(burnTxHash);
+      const result = await this.settle(quote);
+      this.metrics?.recordRequest("settled");
+      return result;
+    } catch (err) {
+      this.metrics?.recordRequest(err instanceof PaymasterError ? err.code : "internal_error");
+      throw err;
+    } finally {
+      this.inFlight.delete(burnTxHash.toLowerCase());
+      this.metrics?.end();
+    }
+  }
+
+  private async attestationFor(burnTxHash: string): Promise<{ message: string; attestation: string }> {
+    try {
+      return await this.poll({
+        burnTxHash,
+        sourceDomain: this.sourceDomain,
+        pollIntervalMs: this.pollIntervalMs,
+        timeoutMs: this.pollTimeoutMs,
+      });
+    } catch (err) {
+      if (err instanceof RelayerError && err.message.startsWith("Timed out waiting")) {
+        throw new AttestationPendingError(err.message);
+      }
+      throw new UpstreamError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private parseMessage(hex: string) {
+    try {
+      return parseSettlementMessage(decodeMessageHex(hex));
+    } catch (err) {
+      throw new RelayRejectedError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async readConfig(): Promise<SettlementContractConfig> {
+    if (this.config) return this.config;
+    let config: SettlementContractConfig;
+    try {
+      config = await this.backend.readConfig();
+    } catch (err) {
+      throw new UpstreamError(err instanceof Error ? err.message : String(err));
+    }
+    if (
+      !Number.isInteger(config.relayer_bps) ||
+      config.relayer_bps < 0 ||
+      config.relayer_bps > 10_000
+    ) {
+      throw new UpstreamError(`The settlement contract returned invalid relayer basis points.`);
+    }
+    if (!Number.isInteger(config.max_fee_bps) || config.max_fee_bps < 0 || config.max_fee_bps > 10_000) {
+      throw new UpstreamError(`The settlement contract returned invalid maximum fee basis points.`);
+    }
+    this.config = config;
+    return config;
+  }
+
+  private assertFeeWithinCeiling(
+    message: ReturnType<typeof parseSettlementMessage>,
+    config: SettlementContractConfig,
+    amount: bigint,
+  ): void {
+    const maxFee = (amount * BigInt(config.max_fee_bps)) / BPS_DENOMINATOR;
+    if (message.fee > maxFee) {
+      throw new RelayRejectedError(
+        `The burn fee ${formatFixed(message.fee, USDC_DECIMALS)} USDC exceeds the contract ceiling of ${formatFixed(maxFee, USDC_DECIMALS)} USDC.`,
+      );
+    }
+  }
+
+  private assertTargets(
+    message: ReturnType<typeof parseSettlementMessage>,
+    config: SettlementContractConfig,
+  ): void {
+    const contract = this.contractBytes();
+    if (!message.mintRecipient.equals(contract)) {
+      throw new RelayRejectedError("The burn mints to a different contract.");
+    }
+
+    let handler: Buffer;
+    try {
+      handler = addressBytes32(config.token_messenger_minter);
+    } catch (err) {
+      throw new UpstreamError(err instanceof Error ? err.message : String(err));
+    }
+    if (!message.handler.equals(handler)) {
+      throw new RelayRejectedError("The burn targets a different Stellar token messenger.");
+    }
+    if (!isZeroBytes32(message.destinationCaller) && !message.destinationCaller.equals(contract)) {
+      throw new RelayRejectedError("The burn restricts completion to a different caller.");
+    }
+  }
+
+  private contractBytes(): Buffer {
+    try {
+      return addressBytes32(this.backend.contractId);
+    } catch (err) {
+      throw new UpstreamError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async assertReady(): Promise<void> {
+    let readiness: { exists: boolean; hasTrustline: boolean };
+    try {
+      readiness = await this.backend.checkReady();
+    } catch (err) {
+      throw new RelayerNotReadyError(
+        `Could not check the relayer account: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (!readiness.exists) {
+      throw new RelayerNotReadyError(`The relayer account ${this.backend.relayer} does not exist.`);
+    }
+    if (!readiness.hasTrustline) {
+      throw new RelayerNotReadyError(`The relayer account ${this.backend.relayer} has no USDC trustline.`);
+    }
+  }
+
+  private async readBalance(): Promise<bigint> {
+    try {
+      return await this.backend.readBalanceStroops();
+    } catch (err) {
+      throw new RelayerNotReadyError(
+        `Could not read the relayer XLM balance: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+}
+
+/**
+ * CCTP carries the burn amount in source-chain decimals. Arc USDC has 6 and Stellar USDC
+ * has 7, so the max-fee check against the minted amount has to scale before comparing.
+ */
+function scaleAmount(amount: bigint, sourceDecimals: number, destinationDecimals: number): bigint {
+  if (destinationDecimals >= sourceDecimals) {
+    return amount * 10n ** BigInt(destinationDecimals - sourceDecimals);
+  }
+  return amount / 10n ** BigInt(sourceDecimals - destinationDecimals);
+}

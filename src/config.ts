@@ -32,6 +32,12 @@ export interface Config {
   readonly usdcBalancePollMs: number;
   readonly defaultRateLimitPerMinute: number;
   readonly ipRateLimitPerMinute: number;
+  readonly relayerSecretKey: string | undefined;
+  readonly relayerContractId: string | undefined;
+  readonly relayerSourceDomain: number;
+  readonly relayerMinPayoutUnits: bigint;
+  readonly relayerXlmFloorStroops: bigint;
+  readonly relayerRateLimitPerMinute: number;
   readonly attestationPollIntervalMs: number;
   readonly attestationPollTimeoutMs: number;
   readonly logLevel: string;
@@ -74,6 +80,34 @@ function boolean(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boole
   throw new ConfigError(`${name} must be true or false, got ${JSON.stringify(raw)}`);
 }
 
+function nonNegativeInteger(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new ConfigError(`${name} must be a non-negative integer, got ${JSON.stringify(raw)}`);
+  }
+  return parsed;
+}
+
+function optionalStellarSecret(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const raw = env[name]?.trim();
+  if (raw === undefined || raw === "") return undefined;
+  if (!/^S[A-Z2-7]{55}$/.test(raw)) {
+    throw new ConfigError(`${name} must be a Stellar secret key beginning with S`);
+  }
+  return raw;
+}
+
+function optionalContractId(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const raw = env[name]?.trim();
+  if (raw === undefined || raw === "") return undefined;
+  if (!/^C[A-Z2-7]{55}$/.test(raw)) {
+    throw new ConfigError(`${name} must be a Stellar contract address beginning with C`);
+  }
+  return raw;
+}
+
 /**
  * Converts a human XLM amount such as "5" or "2.5" into stroops. Integer math only, so
  * a floor comparison against an on-chain balance never depends on float rounding.
@@ -90,6 +124,11 @@ export function xlmToStroops(amount: string): bigint {
  */
 export function usdcToWei(amount: string, network: Network): bigint {
   return asConfigError(() => parseFixed(amount, arcNativeDecimals(network), "USDC amount"));
+}
+
+/** Stellar USDC is issued at 7 decimals, unlike the 6-decimal ERC-20 that CCTP burns. */
+export function usdcToStellarUnits(amount: string): bigint {
+  return asConfigError(() => parseFixed(amount, STROOPS_DECIMALS, "USDC amount"));
 }
 
 /**
@@ -133,6 +172,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const floor = env.XLM_LOW_BALANCE_FLOOR?.trim() || "5";
   const usdcFloor = env.USDC_LOW_BALANCE_FLOOR?.trim() || "1";
   const arcSecretKey = optionalEvmPrivateKey(env, "ARC_SECRET_KEY");
+  const relayerSecretKey = optionalStellarSecret(env, "RELAYER_SECRET_KEY");
+  const relayerContractId = optionalContractId(env, "RELAYER_CONTRACT_ID");
+  if ((relayerSecretKey === undefined) !== (relayerContractId === undefined)) {
+    throw new ConfigError("RELAYER_SECRET_KEY and RELAYER_CONTRACT_ID must be set together");
+  }
+  if (relayerSecretKey !== undefined && rawNetwork !== "testnet") {
+    throw new ConfigError("The relay endpoint is testnet only");
+  }
+  const relayerMinPayout = env.RELAYER_MIN_PAYOUT?.trim() || "0.005";
+  const relayerXlmFloor = env.RELAYER_XLM_FLOOR?.trim() || "1";
 
   return {
     host: env.HOST?.trim() || "127.0.0.1",
@@ -149,6 +198,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     usdcBalancePollMs: integer(env, "USDC_BALANCE_POLL_MS", 60_000),
     defaultRateLimitPerMinute: integer(env, "DEFAULT_RATE_LIMIT_PER_MINUTE", 60),
     ipRateLimitPerMinute: integer(env, "IP_RATE_LIMIT_PER_MINUTE", 600),
+    relayerSecretKey,
+    relayerContractId,
+    relayerSourceDomain: nonNegativeInteger(env, "RELAYER_SOURCE_DOMAIN", 26),
+    relayerMinPayoutUnits: usdcToStellarUnits(relayerMinPayout),
+    relayerXlmFloorStroops: xlmToStroops(relayerXlmFloor),
+    relayerRateLimitPerMinute: integer(env, "RELAYER_RATE_LIMIT_PER_MINUTE", 30),
     attestationPollIntervalMs: integer(env, "ATTESTATION_POLL_INTERVAL_MS", 3_000),
     attestationPollTimeoutMs: integer(env, "ATTESTATION_POLL_TIMEOUT_MS", 30_000),
     logLevel: env.LOG_LEVEL?.trim() || "info",

@@ -200,6 +200,32 @@ contract and targets the expected Stellar token messenger, and then submits `set
 relayer address is passed as an argument and must sign the transaction, so a settlement
 cannot redirect the relayer fee to an address that did not authorize it.
 
+The same policy is available as an on-demand HTTP endpoint. Set `RELAYER_SECRET_KEY` and
+`RELAYER_CONTRACT_ID` to enable it, fund the relayer account with XLM, and give it a USDC
+trustline. The endpoint is testnet only and needs no API key.
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/relay \
+  -H 'content-type: application/json' \
+  -d '{"burnTxHash":"0x..."}'
+```
+
+The response carries the settlement transaction hash, the message id, the forwarded amount,
+and both fee shares. The relayer checks the burn fee against the contract's `max_fee_bps`
+before it submits, scaling the source amount to Stellar's 7-decimal USDC, so a fee the
+contract would reject costs no network fee. A payout below `RELAYER_MIN_PAYOUT` returns 402,
+a pending attestation or an in-flight submission returns 409 with `retryable: true`, and a
+relayer account that is missing, unfunded, or below `RELAYER_XLM_FLOOR` returns 503. A
+settlement is written to the local ledger as soon as it succeeds, so a retry returns 409
+`settlement_already_indexed` even before the indexer catches up. The endpoint is rate limited
+per address by `RELAYER_RATE_LIMIT_PER_MINUTE`, separately from the API limiter. The payout
+always goes to the configured relayer account, never to the caller.
+
+`GET /metrics` exposes process-local Prometheus counters for relay outcomes, settlements,
+volume, fees, relayer payouts, treasury payouts, in-flight work, and the last settlement
+time. The endpoint is unauthenticated and exempt from the address limiter so a scrape does
+not consume a client budget.
+
 ## Producing the burn to complete
 
 Onderhaus only finishes a transfer. The integrating app produces the input, the `burnTxHash`,
@@ -348,7 +374,9 @@ Built:
 - An authenticated HTTP service that completes CCTP transfers in both directions
 - A testnet settlement contract that receives the CCTP mint, splits the fee between the
   relayer and the treasury, and forwards the remainder to the recipient
-- A permissionless relayer CLI with a payout floor and message-target validation
+- A permissionless relayer CLI and an on-demand testnet HTTP relay with the same payout
+  floor and message-target validation
+- Prometheus metrics for relay outcomes, settlement volume, fee shares, and in-flight work
 - A cursor-based settlement indexer and a dashboard and public API over its events
 - Pre-spend verification that a Stellar recipient exists and holds a USDC trustline
 - Per-direction balance monitoring on whichever account pays for a leg, with an independent
@@ -399,18 +427,20 @@ Running it means accepting that. Its answer to that risk is a single rule that t
 request path is built around. The engine works hard to say no before it ever says pay, and
 every control below serves that order.
 
-- **API keys are required on every spending endpoint.** There is no unauthenticated
-  completion path. Only the two probes are open, and they reveal nothing beyond liveness
-  and whether the service is currently willing to work.
+- **API keys are required on every paymaster spending endpoint.** The settlement relay is
+  open by design because it can only pay the configured relayer and only settles a burn that
+  targets this contract. It carries its own per-address limit and payout floor. The probes
+  and `/metrics` are also open, and none of them reveal balances or keys.
 - **Only hashes of API keys are stored.** A key that is lost cannot be recovered and must be
   replaced.
 - **Per-key rate limits and daily caps** bound what any single caller can cause the service
   to spend.
-- **A per-address rate limit** bounds everything else, including requests presenting no key
+- **A per-address rate limit** bounds paymaster traffic, including requests presenting no key
   and requests carrying a body the schema rejects. Both limiters run before the body is
   validated, because a limiter that only ever sees well-formed authenticated traffic can be
-  bypassed by sending neither. The probes are exempt so that health checking cannot take the
-  service out of rotation during the incident it exists to detect.
+  bypassed by sending neither. The probes and `/metrics` are exempt so that health checking
+  and scraping cannot take the service out of rotation. `/v1/relay` is exempt from the
+  general limit because it has its own, lower limit.
 - **The service keys never leave the environment**, are never logged, and are never written
   to the database. Log output redacts the `Authorization` header so a key cannot leak into a
   log file through a request.
@@ -445,11 +475,17 @@ See [`.env.example`](.env.example) for the full list with notes. The values that
 | `DATABASE_PATH` | Where the key table and ledger live. |
 | `XLM_LOW_BALANCE_FLOOR` | Halt threshold for the Stellar-funding account. |
 | `USDC_LOW_BALANCE_FLOOR` | Halt threshold for the Arc-funding account, in native USDC. |
-| `IP_RATE_LIMIT_PER_MINUTE` | Per-address ceiling covering traffic that presents no key or a malformed body. Defaults to 600. |
+| `IP_RATE_LIMIT_PER_MINUTE` | Per-address ceiling covering paymaster traffic that presents no key or a malformed body. Defaults to 600. |
 | `ATTESTATION_POLL_TIMEOUT_MS` | How long one request waits for Circle before answering 409. Defaults to 30 seconds, well below the SDK's 5 minutes, so a request does not hold a connection open for minutes. |
 | `SETTLEMENT_CONTRACT_ID` | The contract whose events the indexer reads. Required by `pnpm settlement:index`. |
 | `SETTLEMENT_START_LEDGER` | Optional first ledger for a fresh index. Empty backfills the last 10000 ledgers, then the stored cursor takes over. |
 | `SETTLEMENT_POLL_INTERVAL_MS` | Indexer polling interval. Defaults to 5000. |
+| `RELAYER_SECRET_KEY` | Stellar key for the on-demand relayer. Set with `RELAYER_CONTRACT_ID` to enable `POST /v1/relay`. Testnet only. |
+| `RELAYER_CONTRACT_ID` | Settlement contract the relay endpoint accepts burns for. |
+| `RELAYER_SOURCE_DOMAIN` | CCTP source domain expected in the burn message. Defaults to 26 for Arc. |
+| `RELAYER_MIN_PAYOUT` | Minimum relayer payout in Stellar USDC units. Defaults to 0.005. |
+| `RELAYER_XLM_FLOOR` | Refuse relay work below this XLM balance. Defaults to 1. |
+| `RELAYER_RATE_LIMIT_PER_MINUTE` | Per-address limit for `POST /v1/relay`. Defaults to 30. |
 | `TRUST_PROXY` | Set true only behind a proxy you control, so the per-address limit sees the real client address rather than the proxy's. |
 
 One detail about the Arc floor is worth stating plainly, because it is easy to get wrong.
@@ -477,8 +513,8 @@ pnpm dashboard:build     # static dashboard build
 ```
 
 Tests inject fakes for the two SDK calls that would otherwise reach the network, so the
-suite runs offline and never spends anything. `pnpm test` currently passes with 138 tests
-across 7 files.
+suite runs offline and never spends anything. `pnpm test` currently passes with 163 tests
+across 8 files.
 
 Both directions have been completed against a live testnet burn produced outside the
 service, and each settlement was then verified independently of it. In both cases the

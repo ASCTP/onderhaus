@@ -13,6 +13,8 @@ import { Store } from "../src/db.js";
 import { Paymaster, type PaymasterDeps } from "../src/paymaster.js";
 import { stroopsToXlm } from "../src/stellar.js";
 import { weiToUsdc } from "../src/arc.js";
+import { RelayMetrics } from "../src/metrics.js";
+import type { RelayResult, SettlementRelayer } from "../src/relay-service.js";
 import {
   VALID_BURN_TX,
   VALID_EVM_RECIPIENT,
@@ -37,11 +39,16 @@ async function buildApp(
     halted?: boolean;
     arc?: boolean;
     arcHalted?: boolean;
+    relay?: boolean;
+    relayRateLimit?: number;
   } = {},
 ) {
   const config = testConfig({
     LOG_LEVEL: "silent",
     IP_RATE_LIMIT_PER_MINUTE: String(options.ipRateLimit ?? 600),
+    ...(options.relayRateLimit === undefined
+      ? {}
+      : { RELAYER_RATE_LIMIT_PER_MINUTE: String(options.relayRateLimit) }),
   });
   const store = new Store(":memory:");
   const { rawKey } = store.createApiKey("test", null, options.keyRateLimit ?? 60);
@@ -91,10 +98,46 @@ async function buildApp(
     checkRecipientReadyImpl: checkRecipient as unknown as PaymasterDeps["checkRecipientReadyImpl"],
   });
 
+  const relayResult: RelayResult = {
+    txHash: "settle-tx",
+    feeChargedStroops: 12_345n,
+    ledger: 1,
+    ledgerClosedAt: "2026-11-12T20:07:29Z",
+    quote: {
+      burnTxHash: VALID_BURN_TX,
+      contractId: "CARSIIMF4ERN5V2TTTQT4ACFFKJKKDZAD4RLV64B6D2I5S4UDFHPQN2R",
+      relayer: "GDWUZIRZCCCVKE2JZ3XIKZ5EC2LT4PY5RY7XZGP3EC5YWTK3GZHQU2AW",
+      sourceDomain: 26,
+      nonce: "ab".repeat(32),
+      recipient: VALID_RECIPIENT,
+      amount: 5_000_000n,
+      fee: 100_000n,
+      relayerFee: 70_000n,
+      treasuryFee: 30_000n,
+      minPayoutUnits: 50_000n,
+      xlmBalanceStroops: 10_0000000n,
+      messageHex: "0x00",
+      attestationHex: "0x00",
+    },
+    receipt: {
+      recipient: VALID_RECIPIENT,
+      relayer: "GDWUZIRZCCCVKE2JZ3XIKZ5EC2LT4PY5RY7XZGP3EC5YWTK3GZHQU2AW",
+      source_domain: 26,
+      nonce: Buffer.from("ab".repeat(32), "hex"),
+      amount: 5_000_000n,
+      fee: 100_000n,
+      relayer_fee: 70_000n,
+      treasury_fee: 30_000n,
+    },
+  };
+  const relayMock = options.relay ? vi.fn().mockResolvedValue(relayResult) : undefined;
+  const relay = relayMock ? ({ relay: relayMock } as unknown as SettlementRelayer) : undefined;
+  const metrics = new RelayMetrics(options.relay ?? false);
+
   const app = createApp(config);
-  registerRoutes(app, { config, store, paymaster, legs });
+  registerRoutes(app, { config, store, paymaster, legs, relay, metrics });
   await app.ready();
-  return { app, rawKey, store, completeMint };
+  return { app, rawKey, store, completeMint, relayMock, metrics };
 }
 
 const validBody = {
@@ -590,6 +633,94 @@ describe("public dashboard API", () => {
     const response = await app.inject({ method: "GET", url: "/v1/public/settlements?contractId=x" });
     expect(response.statusCode).toBe(400);
     expect(response.json().error.code).toBe("validation_error");
+    await app.close();
+  });
+});
+
+describe("POST /v1/relay", () => {
+  it("answers 501 when no relayer key or contract is configured", async () => {
+    const { app } = await buildApp();
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/relay",
+      payload: { burnTxHash: VALID_BURN_TX },
+    });
+
+    expect(response.statusCode).toBe(501);
+    expect(response.json().error.code).toBe("relay_unavailable");
+    await app.close();
+  });
+
+  it("submits the burn and returns the settlement receipt without an API key", async () => {
+    const { app, relayMock } = await buildApp({ relay: true });
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/relay",
+      payload: { burnTxHash: VALID_BURN_TX },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(relayMock).toHaveBeenCalledWith(VALID_BURN_TX);
+    expect(response.json()).toMatchObject({
+      txHash: "settle-tx",
+      message: { sourceDomain: 26, nonce: "ab".repeat(32) },
+      amount: "0.5000000",
+      fee: "0.0100000",
+      relayerFee: "0.0070000",
+      treasuryFee: "0.0030000",
+      minPayout: "0.0050000",
+      feeChargedStroops: "12345",
+    });
+    await app.close();
+  });
+
+  it("rejects a body that is not a 32 byte transaction hash", async () => {
+    const { app } = await buildApp({ relay: true });
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/relay",
+      payload: { burnTxHash: "0x1234" },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.code).toBe("validation_error");
+    await app.close();
+  });
+
+  it("applies the relay address limit independently of the API limit", async () => {
+    const { app } = await buildApp({ relay: true, relayRateLimit: 1 });
+    const body = { burnTxHash: VALID_BURN_TX };
+    const first = await app.inject({ method: "POST", url: "/v1/relay", payload: body });
+    const second = await app.inject({ method: "POST", url: "/v1/relay", payload: body });
+
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(429);
+    expect(second.json().error.code).toBe("rate_limited");
+    await app.close();
+  });
+});
+
+describe("GET /metrics", () => {
+  it("renders Prometheus text for an enabled relayer", async () => {
+    const { app, metrics } = await buildApp({ relay: true });
+    metrics.begin();
+    metrics.recordRequest("settled");
+    metrics.end();
+
+    const response = await app.inject({ method: "GET", url: "/metrics" });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-type"]).toContain("text/plain");
+    expect(response.body).toContain("onderhaus_relay_enabled 1");
+    expect(response.body).toContain('onderhaus_relay_requests_total{outcome="settled"} 1');
+    expect(response.body).toContain("onderhaus_relay_in_flight 0");
+    await app.close();
+  });
+
+  it("renders the disabled gauge when the relay is not configured", async () => {
+    const { app } = await buildApp();
+    const response = await app.inject({ method: "GET", url: "/metrics" });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain("onderhaus_relay_enabled 0");
     await app.close();
   });
 });

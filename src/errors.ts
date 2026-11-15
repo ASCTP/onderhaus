@@ -102,3 +102,64 @@ export class UpstreamError extends PaymasterError {
     super(message, 502, "upstream_error", true, txHash);
   }
 }
+
+/**
+ * The relay endpoint is not configured on this deployment. The request is well formed, but
+ * no relayer key or settlement contract was supplied, so there is nothing to submit with.
+ */
+export class RelayUnavailableError extends PaymasterError {
+  constructor(message = "The relay endpoint is not configured on this deployment.") {
+    super(message, 501, "relay_unavailable");
+  }
+}
+
+/**
+ * The burn exists but does not target this settlement deployment. A caller can correct the
+ * input, so this is a validation outcome rather than an upstream failure.
+ */
+export class RelayRejectedError extends PaymasterError {
+  constructor(message: string) {
+    super(message, 422, "settlement_rejected");
+  }
+}
+
+/**
+ * Settling is valid but unprofitable for this relayer. The on-chain fee is fixed per
+ * deployment, so retrying the same burn cannot change the outcome.
+ */
+export class PayoutBelowFloorError extends PaymasterError {
+  constructor(message: string) {
+    super(message, 402, "payout_below_floor");
+  }
+}
+
+/**
+ * Another request for the same burn is already being submitted by this process. The caller
+ * is waiting on this service rather than on Circle, so retrying is reasonable.
+ */
+export class SettlementInProgressError extends PaymasterError {
+  constructor(message: string) {
+    super(message, 409, "settlement_in_progress", true);
+  }
+}
+
+/**
+ * The indexed settlement already exists for this message. Settling again would revert on
+ * chain, so the caller is pointed at the existing record instead.
+ */
+export class SettlementAlreadyIndexedError extends PaymasterError {
+  constructor(message: string) {
+    super(message, 409, "settlement_already_indexed");
+  }
+}
+
+/**
+ * The relayer account is missing, has no USDC trustline, cannot be read, or is below its
+ * XLM floor. This is an operator problem, not a caller problem, but it is retryable once
+ * the account is funded or the RPC recovers.
+ */
+export class RelayerNotReadyError extends PaymasterError {
+  constructor(message: string) {
+    super(message, 503, "relayer_not_ready", true);
+  }
+}

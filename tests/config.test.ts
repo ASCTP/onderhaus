@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { Keypair } from "@stellar/stellar-sdk";
 import { ConfigError, loadConfig, xlmToStroops } from "../src/config.js";
 import { decimalToStroops, stroopsToXlm } from "../src/stellar.js";
+import { SETTLEMENT_CONTRACT } from "./cctp-fixture.js";
 
 const SECRET = Keypair.random().secret();
 
@@ -77,5 +78,58 @@ describe("loadConfig", () => {
   it("leaves the Stellar RPC override unset unless provided", () => {
     expect(loadConfig(env()).stellarRpcUrl).toBeUndefined();
     expect(loadConfig(env({ STELLAR_RPC_URL: "https://example.test" })).stellarRpcUrl).toBe("https://example.test");
+  });
+
+  it("requires the relayer key and contract together", () => {
+    expect(() => loadConfig(env({ RELAYER_SECRET_KEY: SECRET }))).toThrow(ConfigError);
+    expect(() => loadConfig(env({ RELAYER_CONTRACT_ID: SETTLEMENT_CONTRACT }))).toThrow(ConfigError);
+  });
+
+  it("parses the relayer defaults and amount scales", () => {
+    const config = loadConfig(
+      env({
+        RELAYER_SECRET_KEY: SECRET,
+        RELAYER_CONTRACT_ID: SETTLEMENT_CONTRACT,
+      }),
+    );
+
+    expect(config.relayerSourceDomain).toBe(26);
+    expect(config.relayerMinPayoutUnits).toBe(50_000n);
+    expect(config.relayerXlmFloorStroops).toBe(10_000_000n);
+    expect(config.relayerRateLimitPerMinute).toBe(30);
+  });
+
+  it("parses explicit relayer terms", () => {
+    const config = loadConfig(
+      env({
+        RELAYER_SECRET_KEY: SECRET,
+        RELAYER_CONTRACT_ID: SETTLEMENT_CONTRACT,
+        RELAYER_SOURCE_DOMAIN: "0",
+        RELAYER_MIN_PAYOUT: "0.01",
+        RELAYER_XLM_FLOOR: "2.5",
+        RELAYER_RATE_LIMIT_PER_MINUTE: "10",
+      }),
+    );
+
+    expect(config.relayerSourceDomain).toBe(0);
+    expect(config.relayerMinPayoutUnits).toBe(100_000n);
+    expect(config.relayerXlmFloorStroops).toBe(25_000_000n);
+    expect(config.relayerRateLimitPerMinute).toBe(10);
+  });
+
+  it("rejects a relayer on mainnet and a malformed contract", () => {
+    expect(() =>
+      loadConfig(
+        env({
+          NETWORK: "mainnet",
+          RELAYER_SECRET_KEY: SECRET,
+          RELAYER_CONTRACT_ID: SETTLEMENT_CONTRACT,
+        }),
+      ),
+    ).toThrow(/testnet only/);
+
+    expect(() =>
+      loadConfig(env({ RELAYER_SECRET_KEY: SECRET, RELAYER_CONTRACT_ID: "not-a-contract" })),
+    ).toThrow(/contract address/);
   });
 });

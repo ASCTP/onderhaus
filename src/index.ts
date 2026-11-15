@@ -16,6 +16,7 @@
  */
 
 import { applyEnvFile } from "./env-file.js";
+import { Keypair } from "@stellar/stellar-sdk";
 import { loadConfig } from "./config.js";
 import { Store } from "./db.js";
 import { buildServiceSigner, fetchXlmBalanceStroops, stroopsToXlm } from "./stellar.js";
@@ -24,6 +25,10 @@ import { BalanceMonitor } from "./balance-monitor.js";
 import { Paymaster } from "./paymaster.js";
 import { createApp, registerRoutes } from "./server.js";
 import type { RouteLeg } from "./server.js";
+import { RelayMetrics } from "./metrics.js";
+import { SettlementRelayer } from "./relay-service.js";
+import { StellarRelayBackend } from "./stellar-relay-backend.js";
+import { formatFixed } from "./amounts.js";
 
 async function main(): Promise<void> {
   const envFile = applyEnvFile();
@@ -86,7 +91,55 @@ async function main(): Promise<void> {
     logger: app.log,
   });
 
-  registerRoutes(app, { config, store, paymaster, legs });
+  const relayMetrics = new RelayMetrics(config.relayerSecretKey !== undefined);
+  let relay: SettlementRelayer | undefined;
+  if (config.relayerSecretKey && config.relayerContractId) {
+    const relayerKeypair = Keypair.fromSecret(config.relayerSecretKey);
+    const backend = new StellarRelayBackend({
+      contractId: config.relayerContractId,
+      keypair: relayerKeypair,
+      rpcUrl: config.stellarRpcUrl,
+    });
+    relay = new SettlementRelayer({
+      backend,
+      sourceDomain: config.relayerSourceDomain,
+      minPayoutUnits: config.relayerMinPayoutUnits,
+      xlmFloorStroops: config.relayerXlmFloorStroops,
+      pollIntervalMs: config.attestationPollIntervalMs,
+      pollTimeoutMs: config.attestationPollTimeoutMs,
+      metrics: relayMetrics,
+      alreadyIndexed: (sourceDomain, nonce) =>
+        store.getSettlement(config.network, sourceDomain, nonce) !== undefined,
+      onSettled: (result) => {
+        store.recordSettlement({
+          network: config.network,
+          contractId: result.quote.contractId,
+          sourceDomain: result.quote.sourceDomain,
+          nonce: result.quote.nonce,
+          txHash: result.txHash,
+          ledger: result.ledger,
+          ledgerClosedAt: result.ledgerClosedAt,
+          recipient: result.receipt.recipient,
+          relayer: result.receipt.relayer,
+          amount: formatFixed(result.receipt.amount, 7),
+          fee: formatFixed(result.receipt.fee, 7),
+          relayerFee: formatFixed(result.receipt.relayer_fee, 7),
+          treasuryFee: formatFixed(result.receipt.treasury_fee, 7),
+        });
+      },
+    });
+    app.log.info(
+      {
+        relayer: relayerKeypair.publicKey(),
+        contractId: config.relayerContractId,
+        sourceDomain: config.relayerSourceDomain,
+        minPayoutUnits: config.relayerMinPayoutUnits.toString(),
+      },
+      "on-demand relay endpoint enabled",
+    );
+  }
+
+  registerRoutes(app, { config, store, paymaster, legs, relay, metrics: relayMetrics });
   balanceMonitor.start();
   arcBalanceMonitor?.start();
 
@@ -101,9 +154,16 @@ async function main(): Promise<void> {
       xlmLowBalanceFloor: stroopsToXlm(config.xlmLowBalanceFloorStroops),
       usdcLowBalanceFloor: weiToUsdc(config.usdcLowBalanceFloorWei, config.network),
       attestationPollTimeoutMs: config.attestationPollTimeoutMs,
+      relayContract: config.relayerContractId ?? null,
     },
-    "starting onderhaus paymaster",
+    "starting onderhaus service",
   );
+
+  if (!relay) {
+    app.log.info(
+      "RELAYER_SECRET_KEY and RELAYER_CONTRACT_ID are not set, so /v1/relay returns 501. Set both to enable the on-demand relayer.",
+    );
+  }
 
   if (!arcServiceSigner) {
     app.log.info(

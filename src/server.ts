@@ -29,7 +29,15 @@ import type { Direction, Paymaster } from "./paymaster.js";
 import type { BalanceSource } from "./balance-monitor.js";
 import type { TransferQuery } from "./analytics.js";
 import type { SettlementQuery } from "./settlements.js";
-import { PaymasterError, RateLimitedError, UnauthorizedError } from "./errors.js";
+import type { RelayResult, SettlementRelayer } from "./relay-service.js";
+import { RelayMetrics } from "./metrics.js";
+import { formatFixed } from "./amounts.js";
+import {
+  PaymasterError,
+  RateLimitedError,
+  RelayUnavailableError,
+  UnauthorizedError,
+} from "./errors.js";
 
 /**
  * Probe endpoints are polled continuously by load balancers and uptime monitors, usually
@@ -37,6 +45,9 @@ import { PaymasterError, RateLimitedError, UnauthorizedError } from "./errors.js
  * service out of rotation during the very incident the probes exist to detect.
  */
 const PROBE_PATHS = new Set(["/healthz", "/readyz"]);
+const RELAY_PATH = "/v1/relay";
+const METRICS_PATH = "/metrics";
+const SETTLEMENT_DECIMALS = 7;
 
 function pathOf(url: string): string {
   const query = url.indexOf("?");
@@ -70,6 +81,8 @@ export interface RouteDeps {
   readonly store: Store;
   readonly paymaster: Paymaster;
   readonly legs: readonly RouteLeg[];
+  readonly relay?: SettlementRelayer;
+  readonly metrics?: RelayMetrics;
 }
 
 /**
@@ -124,6 +137,15 @@ const settlementQuerySchema = {
   },
 } as const;
 
+const relayBodySchema = {
+  type: "object",
+  required: ["burnTxHash"],
+  additionalProperties: false,
+  properties: {
+    burnTxHash: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" },
+  },
+} as const;
+
 function extractApiKey(request: FastifyRequest): string | undefined {
   const authorization = request.headers.authorization;
   if (typeof authorization === "string" && authorization.toLowerCase().startsWith("bearer ")) {
@@ -162,6 +184,8 @@ export function createApp(config: Config): FastifyInstance {
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   const { config, store, paymaster, legs } = deps;
+  const relay = deps.relay;
+  const metrics = deps.metrics ?? new RelayMetrics(false);
 
   /** Resolves the caller from the presented key. Throws rather than returning undefined. */
   function authenticate(request: FastifyRequest): ApiKeyRecord {
@@ -226,7 +250,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // before authentication. In a handler this would be skipped by any request lacking a
   // valid key or a well-formed body, which is precisely the traffic worth bounding.
   app.addHook("onRequest", async (request) => {
-    if (PROBE_PATHS.has(pathOf(request.url))) return;
+    const path = pathOf(request.url);
+    if (PROBE_PATHS.has(path) || path === METRICS_PATH || path === RELAY_PATH) return;
     const allowed = store.consumeIpRateLimit(request.ip, windowStartSeconds(), config.ipRateLimitPerMinute);
     if (!allowed) {
       throw new RateLimitedError(
@@ -236,6 +261,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   app.get("/healthz", async () => ({ status: "ok" }));
+
+  app.get(METRICS_PATH, async (_request, reply) => {
+    return reply
+      .header("cache-control", "no-store")
+      .type("text/plain; version=0.0.4; charset=utf-8")
+      .send(metrics.render());
+  });
 
   /**
    * Readiness, as distinct from liveness. Liveness answers whether the process is running,
@@ -336,6 +368,37 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   /**
+   * Open relay endpoint. It spends the relayer account's XLM and claims the contract's
+   * relayer fee, so it is rate limited by address rather than by API key. The payout always
+   * goes to the configured relayer account, never to the caller, and the burn must target
+   * this settlement deployment. Testnet only, enforced at configuration time.
+   */
+  app.post(
+    RELAY_PATH,
+    {
+      schema: { body: relayBodySchema },
+      onRequest: async (request) => {
+        const allowed = store.consumeIpRateLimit(
+          `relay:${request.ip}`,
+          windowStartSeconds(),
+          config.relayerRateLimitPerMinute,
+        );
+        if (!allowed) {
+          throw new RateLimitedError(
+            `Relay limit of ${config.relayerRateLimitPerMinute} requests per minute exceeded for ${request.ip}.`,
+          );
+        }
+      },
+    },
+    async (request, reply) => {
+      if (!relay) throw new RelayUnavailableError();
+      const { burnTxHash } = request.body as { burnTxHash: string };
+      const result = await relay.relay(burnTxHash);
+      return reply.code(200).send(serializeRelayResult(result));
+    },
+  );
+
+  /**
    * The public surface behind the dashboard. Everything here is already on chain except the
    * service's own balances, which stay behind a key on /v1/status, so these routes expose
    * only what an explorer would. They are still covered by the per-address limiter above.
@@ -413,4 +476,22 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       .code(404)
       .send({ error: { code: "not_found", message: "No such endpoint.", retryable: false } });
   });
+}
+
+function serializeRelayResult(result: RelayResult) {
+  const { quote, receipt } = result;
+  return {
+    txHash: result.txHash,
+    contractId: quote.contractId,
+    relayer: receipt.relayer,
+    burnTxHash: quote.burnTxHash,
+    message: { sourceDomain: quote.sourceDomain, nonce: quote.nonce },
+    recipient: receipt.recipient,
+    amount: formatFixed(receipt.amount, SETTLEMENT_DECIMALS),
+    fee: formatFixed(receipt.fee, SETTLEMENT_DECIMALS),
+    relayerFee: formatFixed(receipt.relayer_fee, SETTLEMENT_DECIMALS),
+    treasuryFee: formatFixed(receipt.treasury_fee, SETTLEMENT_DECIMALS),
+    minPayout: formatFixed(quote.minPayoutUnits, SETTLEMENT_DECIMALS),
+    feeChargedStroops: result.feeChargedStroops?.toString() ?? null,
+  };
 }
