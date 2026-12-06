@@ -36,7 +36,10 @@
     "onlyBuiltDependencies": [
       "better-sqlite3",
       "esbuild"
-    ]
+    ],
+    "patchedDependencies": {
+      "@asctp/parabola@0.3.1": "patches/@asctp__parabola@0.3.1.patch"
+    }
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",

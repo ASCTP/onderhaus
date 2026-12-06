@@ -1,0 +1,78 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 64b37cbcba595e2bd65b43251382f4265a30746b..445c0e9513a28c38a3ab5d253fcd848a1357ee95 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -40,8 +40,8 @@ var ARC_DOMAIN = 26;
+ var STELLAR_DOMAIN = 27;
+ var ARC_TESTNET = {
+   chainId: 5042002,
+-  rpcUrl: "https://rpc.testnet.arc.network",
+-  wsUrl: "wss://rpc.testnet.arc.network",
++  rpcUrl: "https://rpc.testnet.arc.io",
++  wsUrl: "wss://rpc.testnet.arc.io",
+   explorerUrl: "https://testnet.arcscan.app",
+   tokenMessengerV2: "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA",
+   messageTransmitterV2: "0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275",
+diff --git a/dist/index.d.cts b/dist/index.d.cts
+index 3187d02fcfab82259a48e3c1d5a4037133306d4c..2a55b8ff9fb88754c25b81b3197e0012c13f474d 100644
+--- a/dist/index.d.cts
++++ b/dist/index.d.cts
+@@ -138,7 +138,7 @@ declare const arcTestnetChain: {
+     experimental_preconfirmationTime?: number | undefined | undefined;
+     rpcUrls: {
+         readonly default: {
+-            readonly http: readonly ["https://rpc.testnet.arc.network"];
++            readonly http: readonly ["https://rpc.testnet.arc.io"];
+         };
+     };
+     sourceId?: number | undefined | undefined;
+@@ -231,8 +231,8 @@ declare function checkStellarRecipientReady(recipient: string, network?: Network
+ 
+ declare const ARC_TESTNET: {
+     readonly chainId: 5042002;
+-    readonly rpcUrl: "https://rpc.testnet.arc.network";
+-    readonly wsUrl: "wss://rpc.testnet.arc.network";
++    readonly rpcUrl: "https://rpc.testnet.arc.io";
++    readonly wsUrl: "wss://rpc.testnet.arc.io";
+     readonly explorerUrl: "https://testnet.arcscan.app";
+     readonly tokenMessengerV2: "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA";
+     readonly messageTransmitterV2: "0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275";
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 3187d02fcfab82259a48e3c1d5a4037133306d4c..2a55b8ff9fb88754c25b81b3197e0012c13f474d 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -138,7 +138,7 @@ declare const arcTestnetChain: {
+     experimental_preconfirmationTime?: number | undefined | undefined;
+     rpcUrls: {
+         readonly default: {
+-            readonly http: readonly ["https://rpc.testnet.arc.network"];
++            readonly http: readonly ["https://rpc.testnet.arc.io"];
+         };
+     };
+     sourceId?: number | undefined | undefined;
+@@ -231,8 +231,8 @@ declare function checkStellarRecipientReady(recipient: string, network?: Network
+ 
+ declare const ARC_TESTNET: {
+     readonly chainId: 5042002;
+-    readonly rpcUrl: "https://rpc.testnet.arc.network";
+-    readonly wsUrl: "wss://rpc.testnet.arc.network";
++    readonly rpcUrl: "https://rpc.testnet.arc.io";
++    readonly wsUrl: "wss://rpc.testnet.arc.io";
+     readonly explorerUrl: "https://testnet.arcscan.app";
+     readonly tokenMessengerV2: "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA";
+     readonly messageTransmitterV2: "0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275";
+diff --git a/dist/index.js b/dist/index.js
+index 90d60a37699f15ca79210debb8b37ffb7b82e7f9..2a53107b97380e655df681e5e613ad8a0cf12ff2 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3,8 +3,8 @@ var ARC_DOMAIN = 26;
+ var STELLAR_DOMAIN = 27;
+ var ARC_TESTNET = {
+   chainId: 5042002,
+-  rpcUrl: "https://rpc.testnet.arc.network",
+-  wsUrl: "wss://rpc.testnet.arc.network",
++  rpcUrl: "https://rpc.testnet.arc.io",
++  wsUrl: "wss://rpc.testnet.arc.io",
+   explorerUrl: "https://testnet.arcscan.app",
+   tokenMessengerV2: "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA",
+   messageTransmitterV2: "0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275",
