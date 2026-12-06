@@ -19,6 +19,7 @@
     "key:list": "tsx scripts/list-keys.ts",
     "transfer:import": "tsx scripts/import-transfers.ts",
     "settlement:index": "tsx scripts/index-settlements.ts",
+    "settlement:seed": "tsx scripts/seed-settlements.ts",
     "dashboard:dev": "pnpm --filter @asctp/onderhaus-dashboard dev",
     "dashboard:build": "pnpm --filter @asctp/onderhaus-dashboard build",
     "dashboard:typecheck": "pnpm --filter @asctp/onderhaus-dashboard typecheck"
