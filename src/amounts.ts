@@ -83,3 +83,14 @@ export function sumDecimals(values: Iterable<string>): string {
   }
   return formatFixed(total, scale);
 }
+
+/**
+ * CCTP carries the burn amount in source-chain decimals. Arc USDC has 6 and Stellar USDC
+ * has 7, so a check against the minted amount has to scale before comparing.
+ */
+export function scaleAmount(amount: bigint, sourceDecimals: number, destinationDecimals: number): bigint {
+  if (destinationDecimals >= sourceDecimals) {
+    return amount * 10n ** BigInt(destinationDecimals - sourceDecimals);
+  }
+  return amount / 10n ** BigInt(sourceDecimals - destinationDecimals);
+}

@@ -1,4 +1,4 @@
-import { formatFixed } from "./amounts.js";
+import { formatFixed, scaleAmount } from "./amounts.js";
 import {
   AttestationPendingError,
   PaymasterError,
@@ -391,15 +391,4 @@ export class SettlementRelayer {
       );
     }
   }
-}
-
-/**
- * CCTP carries the burn amount in source-chain decimals. Arc USDC has 6 and Stellar USDC
- * has 7, so the max-fee check against the minted amount has to scale before comparing.
- */
-function scaleAmount(amount: bigint, sourceDecimals: number, destinationDecimals: number): bigint {
-  if (destinationDecimals >= sourceDecimals) {
-    return amount * 10n ** BigInt(destinationDecimals - sourceDecimals);
-  }
-  return amount / 10n ** BigInt(sourceDecimals - destinationDecimals);
 }
