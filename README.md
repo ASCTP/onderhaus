@@ -543,6 +543,27 @@ account paid the XLM fee there and the Arc account went untouched.
 
 No mainnet transfer has been run in the Stellar to Arc direction.
 
+### Testnet scripts
+
+These scripts run from the repository with `pnpm exec tsx scripts/<name>.ts`. They load an env
+file (`.env.testnet` by default), spend only testnet funds unless noted, and are not part of
+the service.
+
+| Script | Purpose |
+| --- | --- |
+| `generate-accounts.ts` | Generates the account set for a full run, writes the secrets to a git-ignored env file, and prints a funding sheet of public addresses. |
+| `preflight.ts` | Read-only check of every account balance and trustline. Safe to repeat while funds arrive. |
+| `arc-send.ts` | Sends native USDC between Arc accounts, to fund a burner from an account that already holds some. |
+| `stellar-send.ts` | Sends classic USDC between Stellar accounts. |
+| `stellar-trustline.ts` | Adds the USDC trustline a Stellar account needs before it can receive USDC. |
+| `deploy-settlement.ts` | Deploys the settlement contract with the treasury, fee ceiling, and relayer share fixed in its constructor. |
+| `seed-settlements.ts` | Burns on Arc toward the settlement contract and relays each burn, to produce real activity for the dashboard. Also available as `pnpm settlement:seed`. |
+| `relay.ts` | Quotes and submits one settlement for a given burn from the command line. |
+| `burn.ts` | Produces a burn for the paymaster path, which the service then completes. |
+| `recover.ts` | Completes a burn left pending, without going through the service. |
+
+Set `ARC_RPC_URL` to override the Arc RPC endpoint on any of them.
+
 ## License
 
 MIT
