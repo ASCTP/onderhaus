@@ -1,7 +1,7 @@
 #![no_std]
 
-//! M2 spike: a settlement contract that receives a CCTP mint itself, instead of handing the
-//! mint to Circle's `CctpForwarder`.
+//! Settlement contract for CCTP mints on Stellar. It receives the mint itself instead of
+//! handing it to Circle's `CctpForwarder`.
 //!
 //! The contract is the `mintRecipient` and `destinationCaller` on the source burn. It calls
 //! `receive_message` on the Stellar `MessageTransmitter`, which mints USDC to this contract,
@@ -10,9 +10,10 @@
 //! sender agrees to it in the burn transaction and the contract only enforces the ceiling it
 //! was deployed with.
 //!
-//! This is deliberately small. It exists to answer one question on testnet: can a custom
-//! contract replace the forwarder for the mint, parse trailing hook data, and split the
-//! tokens atomically. It has no admin surface and nothing to upgrade.
+//! The contract is small on purpose. It replaces the forwarder for the mint, parses the
+//! trailing hook data, and splits the tokens atomically. The relayer split and the fee
+//! ceiling are fixed at deployment, and there is no admin surface or upgrade path, so the
+//! terms a sender agrees to in the burn cannot change afterward.
 
 use soroban_sdk::{
     address_payload::AddressPayload, contract, contractclient, contracterror, contractevent,

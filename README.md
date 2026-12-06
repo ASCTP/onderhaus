@@ -13,12 +13,17 @@ Arc settles on Arc, where gas is paid in native USDC, and is funded from a secon
 
 ## Stage
 
-This is Phase 1 of three, and it is an early proof that runs rather than a product with
-users. What exists today is a single authenticated service that completes transfers in both
-directions, both directions have been exercised end to end on testnet, and a public
-read-only dashboard now reads settlement events from the testnet settlement contract. Arc to
-Stellar has since been completed on mainnet against a funded account, and Stellar to Arc has
-not. There is no hosted instance. See [Scope](#scope) for the precise boundary.
+Onderhaus settles CCTP transfers between Arc and Stellar through an open-source Soroban
+settlement contract. The contract takes its fee on chain, pays any relayer that submits the
+settlement, and forwards the rest to the recipient, so no operator holds user funds in the
+settlement path.
+
+The contract is live on testnet and has settled real Arc burns through the relayer, with
+every settlement indexed from contract events and shown on a public read-only dashboard.
+Both directions of the service complete transfers end to end on testnet, and Arc to Stellar
+has completed on mainnet against a funded account. The next milestones are a hosted public
+testnet instance, a second source chain, competitive relaying, and a mainnet settlement
+deployment with an audit. See [Scope](#scope) for the precise boundary.
 
 ## The gap this fills
 
@@ -178,7 +183,8 @@ through CCTP with the settlement contract as the mint recipient and destination 
 carries the recipient and the agreed fee in the hook. Anyone may call `settle`; the contract
 receives the mint, pays the relayer its share, pays the treasury its share, and forwards the
 rest to the recipient in one transaction. The fee split and the maximum fee are fixed in the
-constructor and there is no admin surface.
+constructor and the contract has no admin surface, so the terms a sender relies on cannot be
+changed after deployment.
 
 The testnet deployment used for the dashboard is
 `CARSIIMF4ERN5V2TTTQT4ACFFKJKKDZAD4RLV64B6D2I5S4UDFHPQN2R` with a 70/30 relayer/treasury
@@ -357,8 +363,8 @@ out of the message:
 The API key is a bearer secret that can spend the service's funds, so the primary integration
 path is server to server, with the key held on a backend and never shipped to a browser. A
 frontend that needs completions should call its own backend, which holds the key and calls
-Onderhaus. There is no scoped or publishable key today, so a key placed in client code is a
-spendable secret exposed to every visitor.
+Onderhaus. API keys carry spending authority, so they stay on the backend. A key placed in
+client code would be exposed to every visitor.
 
 For the browser cases that are safe, such as reading the probes, the service returns
 `Access-Control-Allow-Origin: *`. Because the key travels in the `Authorization` header rather
@@ -374,6 +380,7 @@ Built:
 - An authenticated HTTP service that completes CCTP transfers in both directions
 - A testnet settlement contract that receives the CCTP mint, splits the fee between the
   relayer and the treasury, and forwards the remainder to the recipient
+- A source chain registry and relay allowlist, with Arc live and Base registered
 - A permissionless relayer CLI and an on-demand testnet HTTP relay with the same payout
   floor and message-target validation
 - Prometheus metrics for relay outcomes, settlement volume, fee shares, and in-flight work
@@ -386,13 +393,15 @@ Built:
 - Idempotent completion keyed on the burn hash, so a retry does not resubmit
 - A public, read-only transfer API and a React dashboard over it
 
-Not built:
+Roadmap:
 
-- A production relayer network, a mainnet settlement deployment, and a hosted public
-  instance
-- A mainnet run in the Stellar to Arc direction. Arc to Stellar has been completed on
-  mainnet, but the reverse has only ever run on testnet.
-- Batch submission. Each completion or settlement is one transaction.
+- A hosted public testnet instance, followed by a mainnet settlement deployment with an
+  external audit
+- A second live source chain. Arc is live and Base is registered and awaiting a live burn.
+- Competitive relaying, where relayers set their own fee instead of the fixed constructor
+  split, and a relayer network beyond the reference relayer
+- A mainnet run in the Stellar to Arc direction. Arc to Stellar has completed on mainnet.
+- Batch submission. Each completion or settlement is one transaction today.
 
 ## Fee model
 
@@ -408,8 +417,8 @@ carrying a per-minute rate limit and an optional daily cap, and every completion
 to a local ledger holding the API key, the burn hash, the direction, the recipient, and the
 outcome.
 
-Payment on that legacy path is off-band. Usage is invoiced on a cycle you set, and nothing
-enforces payment on-chain, so the model rests on the integrator paying. That ledger is both
+Payment on that legacy path is settled off-band, with usage invoiced on a cycle you set. The
+contract path replaces this with fees collected on chain. That ledger is both
 the billing record and the idempotency guard, since it is unique on the API key, the burn
 hash, and the network together. The direction is deliberately not part of that key, which is
 safe because the two hash formats cannot collide: a Stellar hash is bare and an Arc one
@@ -422,10 +431,11 @@ relaying, where the fee can vary rather than being fixed in the constructor.
 
 ## Security posture
 
-This service custodies hot, funded keys on two chains and spends real money on request.
-Running it means accepting that. Its answer to that risk is a single rule that the whole
-request path is built around. The engine works hard to say no before it ever says pay, and
-every control below serves that order.
+In the settlement contract path no operator custodies user funds. The contract has no admin
+surface, fixes its fee ceiling at deployment, and pays whoever submits the settlement. The
+legacy paymaster path spends from hot, funded keys on two chains, and its controls are built
+around a single rule. The engine works hard to say no before it ever says pay, and every
+control below serves that order.
 
 - **API keys are required on every paymaster spending endpoint.** The settlement relay is
   open by design because it can only pay the configured relayer and only settles a burn that
@@ -513,8 +523,9 @@ pnpm dashboard:build     # static dashboard build
 ```
 
 Tests inject fakes for the two SDK calls that would otherwise reach the network, so the
-suite runs offline and never spends anything. `pnpm test` currently passes with 163 tests
-across 8 files.
+suite runs offline and spends nothing. CI runs it on every push, along with a build of the
+container images and a check of the full stack behind the proxy. `pnpm test` currently
+passes with 173 tests across 9 files.
 
 Both directions have been completed against a live testnet burn produced outside the
 service, and each settlement was then verified independently of it. In both cases the
