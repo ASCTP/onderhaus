@@ -552,6 +552,7 @@ the service.
 | `stellar-send.ts` | Sends classic USDC between Stellar accounts. |
 | `stellar-trustline.ts` | Adds the USDC trustline a Stellar account needs before it can receive USDC. |
 | `deploy-settlement.ts` | Deploys the settlement contract with the treasury, fee ceiling, and relayer share fixed in its constructor. |
+| `extend-contract-ttl.ts` | Extends the storage lifetime of a contract instance and its code, so the contract stays callable. Soroban archives storage whose lifetime runs out. |
 | `seed-settlements.ts` | Burns on Arc toward the settlement contract and relays each burn, to produce real activity for the dashboard. Also available as `pnpm settlement:seed`. |
 | `relay.ts` | Quotes and submits one settlement for a given burn from the command line. |
 | `burn.ts` | Produces a burn for the paymaster path, which the service then completes. |
