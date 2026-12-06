@@ -6,6 +6,13 @@
 		reverse_proxy api:3000
 	}
 
+	# Everything else under the API, plus the metrics endpoint, stays internal. It answers
+	# 404 here so it never falls through to the dashboard page.
+	@internal path /v1/* /metrics
+	handle @internal {
+		respond "Not found" 404
+	}
+
 	handle {
 		root * /srv
 		try_files {path} /index.html
