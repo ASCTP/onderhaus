@@ -9,8 +9,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: corepack enable
@@ -27,8 +27,8 @@ jobs:
   stack:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
       - name: Build the images
         run: |
           printf 'NETWORK=testnet\n' > .env
@@ -43,6 +43,15 @@ jobs:
           read -r RELAYER_KEY RELAYER_PUB <<< "$(gen)"
           curl -fsS --retry 5 --retry-delay 3 --retry-all-errors \
             "https://friendbot.stellar.org/?addr=$RELAYER_PUB" > /dev/null
+          # The relayer needs a USDC trustline to pass the readiness check.
+          for attempt in 1 2 3 4; do
+            if docker compose run --rm --no-deps -T api pnpm exec tsx scripts/stellar-trustline.ts \
+              --network testnet --secret "$RELAYER_KEY"; then
+              break
+            fi
+            if [ "$attempt" = "4" ]; then exit 1; fi
+            sleep 4
+          done
           {
             echo "NETWORK=testnet"
             echo "STELLAR_SECRET_KEY=$SERVICE_KEY"
@@ -82,14 +91,15 @@ jobs:
           cat body.json; echo
           [ "$code" = "400" ]
           grep -q validation_error body.json
-          # A real, already settled burn with a funded relayer that has no USDC trustline gets
-          # through routing, validation, the attestation fetch, and message parsing, and stops
-          # at the relayer readiness check without spending anything.
-          code=$(curl -s -o body.json -w "%{http_code}" --max-time 90 -X POST http://localhost/v1/relay \
+          # A real burn that was already settled, relayed by a funded account with a USDC
+          # trustline. The request passes routing, validation, the attestation fetch, message
+          # parsing, the readiness check, and the contract simulation, and the chain refuses
+          # it because the message was already used. Nothing is spent.
+          code=$(curl -s -o body.json -w "%{http_code}" --max-time 120 -X POST http://localhost/v1/relay \
             -H "content-type: application/json" -d "{\"burnTxHash\":\"$BURN\",\"sourceDomain\":26}")
           cat body.json; echo
-          [ "$code" = "503" ]
-          grep -q relayer_not_ready body.json
+          [ "$code" = "502" ]
+          grep -q upstream_error body.json
       - name: Check the indexer is running
         run: |
           for i in $(seq 1 30); do
@@ -98,6 +108,30 @@ jobs:
           done
           docker compose logs indexer
           exit 1
+      - name: Check the shared ledger across containers
+        run: |
+          # The indexer container writes through the same Store class as the indexer, as the
+          # unprivileged user, and the API container reads it back from the shared volume.
+          docker compose exec -T indexer sh -c 'cat > /tmp/db-write.ts' <<'EOF'
+          import { Store } from "/app/src/db.ts";
+          const store = new Store(process.env.DATABASE_PATH ?? "/data/onderhaus.db");
+          store.setIndexerCursor("ci-check", "cursor-from-indexer", 123);
+          store.close();
+          console.log("wrote");
+          EOF
+          docker compose exec -T api sh -c 'cat > /tmp/db-read.ts' <<'EOF'
+          import { Store } from "/app/src/db.ts";
+          const store = new Store(process.env.DATABASE_PATH ?? "/data/onderhaus.db");
+          const row = store.getIndexerCursor("ci-check");
+          store.close();
+          if (!row || row.cursor !== "cursor-from-indexer") {
+            console.error("cursor not visible", row);
+            process.exit(1);
+          }
+          console.log("read", JSON.stringify(row));
+          EOF
+          docker compose exec -T indexer pnpm exec tsx /tmp/db-write.ts
+          docker compose exec -T api pnpm exec tsx /tmp/db-read.ts
       - name: Check every service is still up
         run: |
           running=$(docker compose ps --status running --services | sort | tr "\n" " ")
