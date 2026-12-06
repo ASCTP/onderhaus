@@ -35,12 +35,21 @@ jobs:
           docker compose build
       - name: Write a test configuration
         run: |
-          KEY=$(docker compose run --rm --no-deps -T api node -e \
-            "console.log(require('@stellar/stellar-sdk').Keypair.random().secret())")
+          gen() {
+            docker compose run --rm --no-deps -T api node -e \
+              "const {Keypair}=require('@stellar/stellar-sdk');const k=Keypair.random();console.log(k.secret()+' '+k.publicKey())"
+          }
+          read -r SERVICE_KEY _ <<< "$(gen)"
+          read -r RELAYER_KEY RELAYER_PUB <<< "$(gen)"
+          curl -fsS --retry 5 --retry-delay 3 --retry-all-errors \
+            "https://friendbot.stellar.org/?addr=$RELAYER_PUB" > /dev/null
           {
             echo "NETWORK=testnet"
-            echo "STELLAR_SECRET_KEY=$KEY"
+            echo "STELLAR_SECRET_KEY=$SERVICE_KEY"
             echo "SETTLEMENT_CONTRACT_ID=CARSIIMF4ERN5V2TTTQT4ACFFKJKKDZAD4RLV64B6D2I5S4UDFHPQN2R"
+            echo "RELAYER_SECRET_KEY=$RELAYER_KEY"
+            echo "RELAYER_CONTRACT_ID=CARSIIMF4ERN5V2TTTQT4ACFFKJKKDZAD4RLV64B6D2I5S4UDFHPQN2R"
+            echo "RELAYER_SOURCE_DOMAINS=26"
           } > .env
       - name: Start the stack
         run: SITE_ADDRESS=:80 docker compose up -d
@@ -58,10 +67,29 @@ jobs:
           curl -fsS http://localhost/v1/public/relayers | grep -q '"relayers"'
           curl -fsS http://localhost/v1/public/settlement-stats
           echo
-          if curl -s http://localhost/metrics | grep -q '^onderhaus_'; then
-            echo "metrics are exposed through the proxy"
-            exit 1
-          fi
+          for path in /metrics /v1/status; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost$path")
+            if [ "$code" != "404" ]; then
+              echo "$path answered $code through the proxy, expected 404"
+              exit 1
+            fi
+          done
+      - name: Check the relay endpoint through the proxy
+        run: |
+          BURN=0xea3b4166898ff071b66b578f156cdaf19edd1fff6943605661e74bb44cf79c17
+          code=$(curl -s -o body.json -w "%{http_code}" -X POST http://localhost/v1/relay \
+            -H "content-type: application/json" -d "{\"burnTxHash\":\"$BURN\"}")
+          cat body.json; echo
+          [ "$code" = "400" ]
+          grep -q validation_error body.json
+          # A real, already settled burn with a funded relayer that has no USDC trustline gets
+          # through routing, validation, the attestation fetch, and message parsing, and stops
+          # at the relayer readiness check without spending anything.
+          code=$(curl -s -o body.json -w "%{http_code}" --max-time 90 -X POST http://localhost/v1/relay \
+            -H "content-type: application/json" -d "{\"burnTxHash\":\"$BURN\",\"sourceDomain\":26}")
+          cat body.json; echo
+          [ "$code" = "503" ]
+          grep -q relayer_not_ready body.json
       - name: Check the indexer is running
         run: |
           for i in $(seq 1 30); do
@@ -70,6 +98,11 @@ jobs:
           done
           docker compose logs indexer
           exit 1
+      - name: Check every service is still up
+        run: |
+          running=$(docker compose ps --status running --services | sort | tr "\n" " ")
+          echo "running: $running"
+          [ "$running" = "api indexer web " ]
       - name: Show logs on failure
         if: failure()
         run: docker compose logs
