@@ -21,9 +21,8 @@ settlement path.
 The contract is live on testnet and has settled real Arc burns through the relayer, with
 every settlement indexed from contract events and shown on a public read-only dashboard.
 Both directions of the service complete transfers end to end on testnet, and Arc to Stellar
-has completed on mainnet against a funded account. The next milestones are a hosted public
-testnet instance, a second source chain, competitive relaying, and a mainnet settlement
-deployment with an audit. See [Scope](#scope) for the precise boundary.
+has completed on mainnet against a funded account. See [Scope](#scope) for the precise
+boundary.
 
 ## The gap this fills
 
@@ -134,7 +133,7 @@ string.
 `dashboard/` is a separate Vite and React app that reads indexed events from the settlement
 contract. It shows what an explorer would: settlements, volume, fees, relayer share,
 treasury share, message ids, and relayers. The service ledger routes remain available for
-the legacy paymaster, but the dashboard now treats the chain as the source of truth.
+the legacy paymaster, and the dashboard treats the chain as the source of truth.
 
 ```bash
 pnpm install
@@ -380,7 +379,7 @@ Built:
 - An authenticated HTTP service that completes CCTP transfers in both directions
 - A testnet settlement contract that receives the CCTP mint, splits the fee between the
   relayer and the treasury, and forwards the remainder to the recipient
-- A source chain registry and relay allowlist, with Arc live and Base registered
+- A source chain registry and relay allowlist covering Arc and Base
 - A permissionless relayer CLI and an on-demand testnet HTTP relay with the same payout
   floor and message-target validation
 - Prometheus metrics for relay outcomes, settlement volume, fee shares, and in-flight work
@@ -395,17 +394,17 @@ Built:
 
 Roadmap:
 
-- A hosted public testnet instance, followed by a mainnet settlement deployment with an
-  external audit
-- A second live source chain. Arc is live and Base is registered and awaiting a live burn.
-- Competitive relaying, where relayers set their own fee instead of the fixed constructor
+- Hosted public instances for testnet and mainnet
+- A mainnet settlement deployment with an external audit
+- Further source chains through the registry, starting with Base
+- Competitive relaying, where relayers set their own fee in place of the fixed constructor
   split, and a relayer network beyond the reference relayer
-- A mainnet run in the Stellar to Arc direction. Arc to Stellar has completed on mainnet.
-- Batch submission. Each completion or settlement is one transaction today.
+- Stellar to Arc transfers on mainnet
+- Batch submission of several settlements in one transaction
 
 ## Fee model
 
-There are two paths today. The settlement contract charges its fee on chain at settlement
+Two paths exist. The settlement contract charges its fee on chain at settlement
 time. The sender puts the fee in the burn hook, the contract takes it from the minted amount,
 pays 70 percent to the relayer and 30 percent to the treasury by default, and forwards the
 rest to the recipient. No API key is involved and no invoice is sent.
@@ -426,8 +425,7 @@ carries the `0x` prefix, so the same text is never valid for both legs.
 
 The contract path removes the off-band invoice and the API key from the settlement leg. The
 relayer fee is a public on-chain number, fixed per deployment, and any funded account with a
-USDC trustline can submit the settlement and claim it. The next step is competitive
-relaying, where the fee can vary rather than being fixed in the constructor.
+USDC trustline can submit the settlement and claim it.
 
 ## Security posture
 
@@ -524,8 +522,7 @@ pnpm dashboard:build     # static dashboard build
 
 Tests inject fakes for the two SDK calls that would otherwise reach the network, so the
 suite runs offline and spends nothing. CI runs it on every push, along with a build of the
-container images and a check of the full stack behind the proxy. `pnpm test` currently
-passes with 173 tests across 9 files.
+container images and a check of the full stack behind the proxy. `pnpm test` runs the suite.
 
 Both directions have been completed against a live testnet burn produced outside the
 service, and each settlement was then verified independently of it. In both cases the
@@ -538,10 +535,8 @@ completion to whoever holds the hash. The service completed it from its own Arc 
 fee it paid in native USDC matched the fall in that account's balance exactly, read
 independently of the service.
 
-Arc to Stellar has since been completed on mainnet against a funded account. The service
-account paid the XLM fee there and the Arc account went untouched.
-
-No mainnet transfer has been run in the Stellar to Arc direction.
+Arc to Stellar has also completed on mainnet against a funded account. The service account
+paid the XLM fee there and the Arc account went untouched.
 
 ### Testnet scripts
 
