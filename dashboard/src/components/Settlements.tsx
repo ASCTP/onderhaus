@@ -1,5 +1,6 @@
 import type { Settlement, SettlementPage } from "../types";
 import { explorerUrl, formatRelative, formatUsdc, shortHash } from "../format";
+import { SOURCE_CHAIN_NAMES, sourceChainName } from "../chains";
 import { CopyButton, EmptyState } from "./Bits";
 
 export interface Filters {
@@ -25,7 +26,11 @@ export function SettlementFilters({ filters, onChange }: { filters: Filters; onC
           onChange={(event) => onChange({ ...filters, sourceDomain: event.target.value })}
         >
           <option value="">All</option>
-          <option value="26">Arc</option>
+          {Object.entries(SOURCE_CHAIN_NAMES).map(([domain, name]) => (
+            <option key={domain} value={domain}>
+              {name}
+            </option>
+          ))}
         </select>
       </label>
     </div>
@@ -60,6 +65,7 @@ export function SettlementsTable({
         <thead>
           <tr>
             <th>Time</th>
+            <th>Source</th>
             <th>Message</th>
             <th>Amount</th>
             <th>Fee</th>
@@ -85,6 +91,7 @@ export function SettlementsTable({
               <td title={new Date(settlement.ledgerClosedAt).toLocaleString()}>
                 {formatRelative(settlement.ledgerClosedAt)}
               </td>
+              <td>{sourceChainName(settlement.sourceDomain)}</td>
               <td className="mono" title={`${settlement.sourceDomain}:${settlement.nonce}`}>
                 {settlement.sourceDomain}:{shortHash(settlement.nonce, 8, 6)}
               </td>
