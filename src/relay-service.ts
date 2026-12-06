@@ -97,6 +97,9 @@ export interface SettlementRelayerOptions {
   readonly destinationDecimals?: number;
   readonly pollIntervalMs?: number;
   readonly pollTimeoutMs?: number;
+  /** Extra attempts for read-only backend calls. Submission is never retried. Default 2. */
+  readonly readRetries?: number;
+  readonly readRetryDelayMs?: number;
   readonly metrics?: RelayMetrics;
   readonly pollAttestationImpl?: typeof pollAttestation;
   readonly alreadyIndexed?: (sourceDomain: number, nonce: string) => boolean;
@@ -109,6 +112,8 @@ export class SettlementRelayer {
   private readonly minPayoutUnits: bigint;
   private readonly xlmFloorStroops: bigint;
   private readonly destinationDecimals: number;
+  private readonly readRetries: number;
+  private readonly readRetryDelayMs: number;
   private readonly pollIntervalMs: number | undefined;
   private readonly pollTimeoutMs: number | undefined;
   private readonly metrics: RelayMetrics | undefined;
@@ -124,6 +129,8 @@ export class SettlementRelayer {
     this.minPayoutUnits = options.minPayoutUnits;
     this.xlmFloorStroops = options.xlmFloorStroops;
     this.destinationDecimals = options.destinationDecimals ?? 7;
+    this.readRetries = options.readRetries ?? 2;
+    this.readRetryDelayMs = options.readRetryDelayMs ?? 300;
     this.pollIntervalMs = options.pollIntervalMs;
     this.pollTimeoutMs = options.pollTimeoutMs;
     this.metrics = options.metrics;
@@ -280,7 +287,7 @@ export class SettlementRelayer {
     if (this.config) return this.config;
     let config: SettlementContractConfig;
     try {
-      config = await this.backend.readConfig();
+      config = await this.withReadRetries(() => this.backend.readConfig());
     } catch (err) {
       throw new UpstreamError(err instanceof Error ? err.message : String(err));
     }
@@ -345,7 +352,7 @@ export class SettlementRelayer {
   private async assertReady(): Promise<void> {
     let readiness: { exists: boolean; hasTrustline: boolean };
     try {
-      readiness = await this.backend.checkReady();
+      readiness = await this.withReadRetries(() => this.backend.checkReady());
     } catch (err) {
       throw new RelayerNotReadyError(
         `Could not check the relayer account: ${err instanceof Error ? err.message : String(err)}`,
@@ -359,9 +366,25 @@ export class SettlementRelayer {
     }
   }
 
+  /**
+   * Retries a read-only call after a transient failure, such as a dropped connection to
+   * Horizon. Only reads go through here. A submission is never retried, because a repeat
+   * after an ambiguous failure could spend fees on a settlement that already landed.
+   */
+  private async withReadRetries<T>(read: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await read();
+      } catch (err) {
+        if (attempt >= this.readRetries) throw err;
+        await new Promise((resolve) => setTimeout(resolve, this.readRetryDelayMs * (attempt + 1)));
+      }
+    }
+  }
+
   private async readBalance(): Promise<bigint> {
     try {
-      return await this.backend.readBalanceStroops();
+      return await this.withReadRetries(() => this.backend.readBalanceStroops());
     } catch (err) {
       throw new RelayerNotReadyError(
         `Could not read the relayer XLM balance: ${err instanceof Error ? err.message : String(err)}`,

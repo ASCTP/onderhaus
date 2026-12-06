@@ -260,6 +260,63 @@ describe("SettlementRelayer", () => {
     await expect(relayer.quote(BURN, 6)).rejects.toBeInstanceOf(RelayRejectedError);
   });
 
+  function relayerWith(backend: RelayBackend, readRetries = 2) {
+    return new SettlementRelayer({
+      backend,
+      sourceChains: [ARC],
+      minPayoutUnits: 0n,
+      xlmFloorStroops: 0n,
+      readRetries,
+      readRetryDelayMs: 1,
+      pollAttestationImpl: (async () => ({
+        message: `0x${message().toString("hex")}`,
+        attestation: "0xbeef",
+      })) as typeof import("../src/relayer.js").pollAttestation,
+    });
+  }
+
+  it("retries a read that fails transiently", async () => {
+    let calls = 0;
+    const backend = fakeBackend({
+      readBalanceStroops: async () => {
+        calls += 1;
+        if (calls < 3) throw new Error("fetch failed");
+        return 10_0000000n;
+      },
+    });
+
+    await expect(relayerWith(backend).quote(BURN, 26)).resolves.toMatchObject({ sourceDomain: 26 });
+    expect(calls).toBe(3);
+  });
+
+  it("still fails when a read keeps failing", async () => {
+    let calls = 0;
+    const backend = fakeBackend({
+      readBalanceStroops: async () => {
+        calls += 1;
+        throw new Error("fetch failed");
+      },
+    });
+
+    await expect(relayerWith(backend).quote(BURN, 26)).rejects.toBeInstanceOf(RelayerNotReadyError);
+    expect(calls).toBe(3);
+  });
+
+  it("never retries a submission", async () => {
+    let calls = 0;
+    const backend = fakeBackend({
+      submit: async () => {
+        calls += 1;
+        throw new Error("network dropped");
+      },
+    });
+    const relayer = relayerWith(backend);
+    const quote = await relayer.quote(BURN, 26);
+
+    await expect(relayer.settle(quote)).rejects.toBeDefined();
+    expect(calls).toBe(1);
+  });
+
   it("rejects an invalid burn hash before touching the network", async () => {
     const relayer = service(fakeBackend());
     await expect(relayer.quote("0x1234", 26)).rejects.toBeInstanceOf(ValidationError);
