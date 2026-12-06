@@ -1,4 +1,5 @@
 import { formatFixed, scaleAmount } from "./amounts.js";
+import { withReadRetries } from "./retry.js";
 import {
   AttestationPendingError,
   PaymasterError,
@@ -366,20 +367,8 @@ export class SettlementRelayer {
     }
   }
 
-  /**
-   * Retries a read-only call after a transient failure, such as a dropped connection to
-   * Horizon. Only reads go through here. A submission is never retried, because a repeat
-   * after an ambiguous failure could spend fees on a settlement that already landed.
-   */
-  private async withReadRetries<T>(read: () => Promise<T>): Promise<T> {
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await read();
-      } catch (err) {
-        if (attempt >= this.readRetries) throw err;
-        await new Promise((resolve) => setTimeout(resolve, this.readRetryDelayMs * (attempt + 1)));
-      }
-    }
+  private withReadRetries<T>(read: () => Promise<T>): Promise<T> {
+    return withReadRetries(read, this.readRetries, this.readRetryDelayMs);
   }
 
   private async readBalance(): Promise<bigint> {

@@ -34,6 +34,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { STELLAR_TESTNET } from "@asctp/parabola";
 import { applyEnvFile } from "../src/env-file.js";
+import { withReadRetries } from "../src/retry.js";
 
 // Circle's MessageTransmitter on Stellar testnet.
 const MESSAGE_TRANSMITTER = "CBJ6MTCKKZG73PMDZCJMSFRD7DQEMI4FKDH7CGDSV4W6FHCRBCQAVVJY";
@@ -81,7 +82,7 @@ async function waitForStellar(server: rpc.Server, hash: string): Promise<rpc.Api
 }
 
 async function submit(server: rpc.Server, keypair: Keypair, operation: xdr.Operation): Promise<Submitted> {
-  const account = await server.getAccount(keypair.publicKey());
+  const account = await withReadRetries(() => server.getAccount(keypair.publicKey()), 3, 400);
   const transaction = new TransactionBuilder(account, {
     fee: STELLAR_FEE,
     networkPassphrase: STELLAR_TESTNET.networkPassphrase,

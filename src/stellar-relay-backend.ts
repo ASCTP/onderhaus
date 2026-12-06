@@ -11,6 +11,7 @@ import {
 import { STELLAR_TESTNET, checkStellarRecipientReady } from "@asctp/parabola";
 import { fetchXlmBalanceStroops } from "./stellar.js";
 import { RelayerError } from "./relayer.js";
+import { withReadRetries } from "./retry.js";
 import type {
   RelayBackend,
   RelaySubmission,
@@ -49,8 +50,17 @@ export class StellarRelayBackend implements RelayBackend {
     this.server = options.server ?? new rpc.Server(options.rpcUrl ?? STELLAR_TESTNET.sorobanRpcUrl);
   }
 
+  /**
+   * Reads the account sequence before anything is built or signed. The RPC occasionally
+   * answers with no entry for an account that exists, so this retries. No transaction has
+   * been submitted at this point, so a repeat cannot duplicate anything.
+   */
+  private loadAccount() {
+    return withReadRetries(() => this.server.getAccount(this.relayer), 3, 400);
+  }
+
   async readConfig(): Promise<SettlementContractConfig> {
-    const account = await this.server.getAccount(this.relayer);
+    const account = await this.loadAccount();
     const transaction = new TransactionBuilder(account, {
       fee: BASE_FEE,
       networkPassphrase: this.networkPassphrase,
@@ -106,7 +116,7 @@ export class StellarRelayBackend implements RelayBackend {
   private async signedSubmit(
     operation: xdr.Operation,
   ): Promise<{ hash: string; response: rpc.Api.GetSuccessfulTransactionResponse }> {
-    const account = await this.server.getAccount(this.relayer);
+    const account = await this.loadAccount();
     const transaction = new TransactionBuilder(account, {
       fee: BASE_FEE,
       networkPassphrase: this.networkPassphrase,
