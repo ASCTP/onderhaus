@@ -22,7 +22,7 @@ import type { Chain, PublicClient } from "viem";
 import { createPublicClient, createWalletClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { ArcSigner } from "@asctp/parabola";
-import { ARC_MAINNET, ARC_TESTNET, arcMainnetChain, arcTestnetChain } from "@asctp/parabola";
+import { ARC_MAINNET, arcMainnetChain, arcTestnetChain } from "@asctp/parabola";
 import { formatFixed } from "./amounts.js";
 import type { Network } from "./config.js";
 import { UpstreamError } from "./errors.js";
@@ -38,9 +38,17 @@ export function arcChainFor(network: Network): Chain {
   return network === "mainnet" ? arcMainnetChain : arcTestnetChain;
 }
 
+/**
+ * The SDK still ships rpc.testnet.arc.network, a host that no longer resolves. Arc now
+ * serves testnet from rpc.testnet.arc.io, so that is the default here until the SDK is
+ * updated. ARC_RPC_URL overrides it. The mainnet default stays with the SDK because its
+ * replacement host has not been verified.
+ */
+export const ARC_TESTNET_RPC_URL = "https://rpc.testnet.arc.io";
+
 export function arcRpcUrlFor(network: Network, override?: string): string {
   if (override) return override;
-  return network === "mainnet" ? ARC_MAINNET.rpcUrl : ARC_TESTNET.rpcUrl;
+  return network === "mainnet" ? ARC_MAINNET.rpcUrl : ARC_TESTNET_RPC_URL;
 }
 
 /**
