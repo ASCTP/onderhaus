@@ -23,6 +23,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { formatFixed, parseFixed } from "../src/amounts.js";
 import { arcRpcUrlFor } from "../src/arc.js";
 import { applyEnvFile } from "../src/env-file.js";
+import { buildSettlementHook } from "../src/hook.js";
 import { PaymasterError } from "../src/errors.js";
 import { SettlementRelayer } from "../src/relay-service.js";
 import { resolveSourceChains } from "../src/source-chains.js";
@@ -74,22 +75,6 @@ function addressBytes32(address: string): Hex {
   return pad(toHex(raw), { size: 32 });
 }
 
-/** Hook layout the settlement contract parses: length-prefixed strkey, then a 16 byte fee. */
-function buildHook(recipient: string, fee: bigint): Hex {
-  const strkey = Buffer.from(recipient, "utf8");
-  const hook = Buffer.alloc(32 + strkey.length + 16);
-  hook.writeUInt32BE(0, 24);
-  hook.writeUInt32BE(strkey.length, 28);
-  strkey.copy(hook, 32);
-  const feeOffset = 32 + strkey.length;
-  let value = fee;
-  for (let index = feeOffset + 15; index >= feeOffset; index -= 1) {
-    hook[index] = Number(value & 0xffn);
-    value >>= 8n;
-  }
-  return toHex(hook);
-}
-
 function readLoggedBurns(path: string): string[] {
   if (!existsSync(path)) return [];
   const hashes = readFileSync(path, "utf8")
@@ -100,12 +85,27 @@ function readLoggedBurns(path: string): string[] {
   return [...new Set(hashes)];
 }
 
-async function burnAll(contractId: string, count: number, logPath: string): Promise<string[]> {
+async function burnAll(
+  contractId: string,
+  count: number,
+  logPath: string,
+  maxFeeBps: number,
+  usdcContract: string,
+): Promise<string[]> {
   const amount = parseFixed(readFlag("amount") ?? "0.2", ARC_TESTNET.usdcDecimals, "Burn amount");
   const fee = parseFixed(readFlag("fee") ?? "0.01", USDC_DECIMALS, "Settlement fee");
   const recipient =
     readFlag("recipient") ?? Keypair.fromSecret(requiredEnv("STELLAR_BURNER_SECRET_KEY")).publicKey();
-  const hookData = buildHook(recipient, fee);
+  // Built and checked before anything is burned. A hook the contract would reject cannot be
+  // completed later, so the ceiling and the recipient are validated against the live contract.
+  const hookData = toHex(
+    buildSettlementHook({
+      recipient,
+      fee,
+      burn: { amount, sourceDecimals: ARC_TESTNET.usdcDecimals, maxFeeBps },
+      disallowRecipients: [contractId, usdcContract],
+    }),
+  );
 
   const account = privateKeyToAccount(requiredEnv("ARC_BURNER_PRIVATE_KEY") as Hex);
   const transport = http(arcRpcUrlFor("testnet", process.env.ARC_RPC_URL));
@@ -183,15 +183,22 @@ async function main(): Promise<void> {
     throw new Error("--count must be an integer from 1 to 100");
   }
 
-  const pending = resume ? readLoggedBurns(logPath) : await burnAll(contractId, count, logPath);
-  if (pending.length === 0) throw new Error(resume ? `No burn hashes found in ${logPath}` : "No burns landed.");
-
   const keypair = Keypair.fromSecret(requiredEnv(readFlag("relayer-key-env") ?? "STELLAR_BURNER_SECRET_KEY"));
   const backend = new StellarRelayBackend({
     contractId,
     keypair,
     rpcUrl: process.env.STELLAR_RPC_URL?.trim() || STELLAR_TESTNET.sorobanRpcUrl,
   });
+
+  let pending: string[];
+  if (resume) {
+    pending = readLoggedBurns(logPath);
+  } else {
+    const contractConfig = await backend.readConfig();
+    pending = await burnAll(contractId, count, logPath, contractConfig.max_fee_bps, contractConfig.usdc);
+  }
+  if (pending.length === 0) throw new Error(resume ? `No burn hashes found in ${logPath}` : "No burns landed.");
+
   const relayer = new SettlementRelayer({
     backend,
     sourceChains: resolveSourceChains([ARC_DOMAIN]),
