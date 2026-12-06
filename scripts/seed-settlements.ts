@@ -12,6 +12,10 @@
  * Usage:
  *   pnpm exec tsx scripts/seed-settlements.ts --contract C... --count 10
  *   pnpm exec tsx scripts/seed-settlements.ts --contract C... --resume
+ *   pnpm exec tsx scripts/seed-settlements.ts --contract C... --count 1 --burn-only
+ *
+ * --burn-only stops after the burns and prints their hashes, to hand to another relayer such
+ * as the HTTP endpoint.
  */
 
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -25,6 +29,7 @@ import { arcRpcUrlFor } from "../src/arc.js";
 import { applyEnvFile } from "../src/env-file.js";
 import { buildSettlementHook } from "../src/hook.js";
 import { PaymasterError } from "../src/errors.js";
+import { withReadRetries } from "../src/retry.js";
 import { SettlementRelayer } from "../src/relay-service.js";
 import { resolveSourceChains } from "../src/source-chains.js";
 import { StellarRelayBackend } from "../src/stellar-relay-backend.js";
@@ -194,10 +199,14 @@ async function main(): Promise<void> {
   if (resume) {
     pending = readLoggedBurns(logPath);
   } else {
-    const contractConfig = await backend.readConfig();
+    const contractConfig = await withReadRetries(() => backend.readConfig(), 3, 500);
     pending = await burnAll(contractId, count, logPath, contractConfig.max_fee_bps, contractConfig.usdc);
   }
   if (pending.length === 0) throw new Error(resume ? `No burn hashes found in ${logPath}` : "No burns landed.");
+  if (process.argv.includes("--burn-only")) {
+    process.stdout.write(`\nBurns ready to relay:\n${pending.join("\n")}\n`);
+    return;
+  }
 
   const relayer = new SettlementRelayer({
     backend,
