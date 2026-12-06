@@ -1,0 +1,75 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm dashboard:typecheck
+      - run: pnpm test
+      - run: pnpm dashboard:build
+
+  # Brings up the whole compose stack and talks to it through the proxy, the way a visitor
+  # would. The indexer points at the live testnet settlement contract, so this also checks
+  # that the indexer container starts and reaches the Stellar RPC. It does not wait for
+  # settlements to appear, because event retention on the RPC would make that flaky.
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the images
+        run: |
+          printf 'NETWORK=testnet\n' > .env
+          docker compose build
+      - name: Write a test configuration
+        run: |
+          KEY=$(docker compose run --rm --no-deps -T api node -e \
+            "console.log(require('@stellar/stellar-sdk').Keypair.random().secret())")
+          {
+            echo "NETWORK=testnet"
+            echo "STELLAR_SECRET_KEY=$KEY"
+            echo "SETTLEMENT_CONTRACT_ID=CARSIIMF4ERN5V2TTTQT4ACFFKJKKDZAD4RLV64B6D2I5S4UDFHPQN2R"
+          } > .env
+      - name: Start the stack
+        run: SITE_ADDRESS=:80 docker compose up -d
+      - name: Wait for the API through the proxy
+        run: |
+          for i in $(seq 1 40); do
+            if curl -fsS http://localhost/healthz; then exit 0; fi
+            sleep 1
+          done
+          docker compose logs
+          exit 1
+      - name: Check the public surface
+        run: |
+          curl -fsS http://localhost/ | grep -qi '<div id="root">'
+          curl -fsS http://localhost/v1/public/relayers | grep -q '"relayers"'
+          curl -fsS http://localhost/v1/public/settlement-stats
+          echo
+          if curl -s http://localhost/metrics | grep -q '^onderhaus_'; then
+            echo "metrics are exposed through the proxy"
+            exit 1
+          fi
+      - name: Check the indexer is running
+        run: |
+          for i in $(seq 1 30); do
+            if docker compose logs indexer | grep -q 'Indexing '; then exit 0; fi
+            sleep 1
+          done
+          docker compose logs indexer
+          exit 1
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
