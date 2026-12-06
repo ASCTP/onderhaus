@@ -116,8 +116,8 @@ export function App() {
                 onSelect={(settlement) => setSelected(settlement)}
               />
             ) : (
-              <EmptyState title="No settlements indexed yet">
-                Run the settlement indexer to read settlement events from the contract.
+              <EmptyState title="Waiting for the first settlement">
+                Settlements appear here as the indexer reads them from the contract.
               </EmptyState>
             )}
           </section>

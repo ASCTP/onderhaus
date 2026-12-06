@@ -5,8 +5,8 @@ import { EmptyState } from "./Bits";
 export function SettlementRelayersTable({ relayers }: { relayers: SettlementRelayerStat[] }) {
   if (relayers.length === 0) {
     return (
-      <EmptyState title="No relayers recorded yet">
-        Run the settlement indexer to read relayer activity from the contract.
+      <EmptyState title="Waiting for the first relayer">
+        Relayers appear here after their first settlement.
       </EmptyState>
     );
   }
