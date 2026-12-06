@@ -28,6 +28,8 @@ import {
 
 const RELAYER = STELLAR_ACCOUNT;
 const BURN = `0x${"ab".repeat(32)}`;
+import { findSourceChain } from "../src/source-chains.js";
+const ARC = findSourceChain(26)!;
 const NONCE = "07".repeat(32);
 
 function message(options: { handler?: Buffer; mintRecipient?: Buffer; destinationCaller?: Buffer; sourceDomain?: number; amount?: bigint; fee?: bigint } = {}) {
@@ -87,7 +89,7 @@ function service(
 ) {
   return new SettlementRelayer({
     backend,
-    sourceDomain: 26,
+    sourceChains: [ARC],
     minPayoutUnits: 50_000n,
     xlmFloorStroops: 1_0000000n,
     metrics: options.metrics,
@@ -103,7 +105,7 @@ function service(
 describe("SettlementRelayer", () => {
   it("quotes the 70/30 split and the message identity", async () => {
     const relayer = service(fakeBackend());
-    const quote = await relayer.quote(BURN);
+    const quote = await relayer.quote(BURN, 26);
 
     expect(quote.sourceDomain).toBe(26);
     expect(quote.nonce).toBe(NONCE);
@@ -119,7 +121,7 @@ describe("SettlementRelayer", () => {
     const metrics = new RelayMetrics(true);
     const onSettled = vi.fn();
     const relayer = service(fakeBackend(), { metrics, onSettled });
-    const quote = await relayer.quote(BURN);
+    const quote = await relayer.quote(BURN, 26);
     const result = await relayer.settle(quote);
 
     expect(result.txHash).toBe("settle-tx");
@@ -134,7 +136,7 @@ describe("SettlementRelayer", () => {
   it("refuses a payout below the configured floor", async () => {
     const relayer = new SettlementRelayer({
       backend: fakeBackend(),
-      sourceDomain: 26,
+      sourceChains: [ARC],
       minPayoutUnits: 80_000n,
       xlmFloorStroops: 1_0000000n,
       pollAttestationImpl: (async () => ({
@@ -142,7 +144,7 @@ describe("SettlementRelayer", () => {
         attestation: "0xbeef",
       })) as typeof import("../src/relayer.js").pollAttestation,
     });
-    const quote = await relayer.quote(BURN);
+    const quote = await relayer.quote(BURN, 26);
 
     await expect(relayer.settle(quote)).rejects.toBeInstanceOf(PayoutBelowFloorError);
   });
@@ -150,7 +152,7 @@ describe("SettlementRelayer", () => {
   it("rejects a burn that mints to a different contract", async () => {
     const relayer = new SettlementRelayer({
       backend: fakeBackend(),
-      sourceDomain: 26,
+      sourceChains: [ARC],
       minPayoutUnits: 0n,
       xlmFloorStroops: 0n,
       pollAttestationImpl: (async () => ({
@@ -159,13 +161,13 @@ describe("SettlementRelayer", () => {
       })) as typeof import("../src/relayer.js").pollAttestation,
     });
 
-    await expect(relayer.quote(BURN)).rejects.toBeInstanceOf(RelayRejectedError);
+    await expect(relayer.quote(BURN, 26)).rejects.toBeInstanceOf(RelayRejectedError);
   });
 
   it("rejects a burn aimed at a different token messenger", async () => {
     const relayer = new SettlementRelayer({
       backend: fakeBackend(),
-      sourceDomain: 26,
+      sourceChains: [ARC],
       minPayoutUnits: 0n,
       xlmFloorStroops: 0n,
       pollAttestationImpl: (async () => ({
@@ -174,13 +176,13 @@ describe("SettlementRelayer", () => {
       })) as typeof import("../src/relayer.js").pollAttestation,
     });
 
-    await expect(relayer.quote(BURN)).rejects.toBeInstanceOf(RelayRejectedError);
+    await expect(relayer.quote(BURN, 26)).rejects.toBeInstanceOf(RelayRejectedError);
   });
 
   it("rejects a burn restricted to a different caller", async () => {
     const relayer = new SettlementRelayer({
       backend: fakeBackend(),
-      sourceDomain: 26,
+      sourceChains: [ARC],
       minPayoutUnits: 0n,
       xlmFloorStroops: 0n,
       pollAttestationImpl: (async () => ({
@@ -189,13 +191,13 @@ describe("SettlementRelayer", () => {
       })) as typeof import("../src/relayer.js").pollAttestation,
     });
 
-    await expect(relayer.quote(BURN)).rejects.toBeInstanceOf(RelayRejectedError);
+    await expect(relayer.quote(BURN, 26)).rejects.toBeInstanceOf(RelayRejectedError);
   });
 
   it("accepts a zero destination caller", async () => {
     const relayer = new SettlementRelayer({
       backend: fakeBackend(),
-      sourceDomain: 26,
+      sourceChains: [ARC],
       minPayoutUnits: 0n,
       xlmFloorStroops: 0n,
       pollAttestationImpl: (async () => ({
@@ -204,13 +206,13 @@ describe("SettlementRelayer", () => {
       })) as typeof import("../src/relayer.js").pollAttestation,
     });
 
-    await expect(relayer.quote(BURN)).resolves.toMatchObject({ sourceDomain: 26 });
+    await expect(relayer.quote(BURN, 26)).resolves.toMatchObject({ sourceDomain: 26 });
   });
 
   it("rejects a fee above the contract ceiling before submitting", async () => {
     const relayer = new SettlementRelayer({
       backend: fakeBackend(),
-      sourceDomain: 26,
+      sourceChains: [ARC],
       minPayoutUnits: 0n,
       xlmFloorStroops: 0n,
       pollAttestationImpl: (async () => ({
@@ -219,13 +221,13 @@ describe("SettlementRelayer", () => {
       })) as typeof import("../src/relayer.js").pollAttestation,
     });
 
-    await expect(relayer.quote(BURN)).rejects.toBeInstanceOf(RelayRejectedError);
+    await expect(relayer.quote(BURN, 26)).rejects.toBeInstanceOf(RelayRejectedError);
   });
 
   it("rejects a message from a different source domain", async () => {
     const relayer = new SettlementRelayer({
       backend: fakeBackend(),
-      sourceDomain: 26,
+      sourceChains: [ARC],
       minPayoutUnits: 0n,
       xlmFloorStroops: 0n,
       pollAttestationImpl: (async () => ({
@@ -234,35 +236,56 @@ describe("SettlementRelayer", () => {
       })) as typeof import("../src/relayer.js").pollAttestation,
     });
 
-    await expect(relayer.quote(BURN)).rejects.toBeInstanceOf(RelayRejectedError);
+    await expect(relayer.quote(BURN, 26)).rejects.toBeInstanceOf(RelayRejectedError);
+  });
+
+  it("rejects a source domain the relayer does not serve before touching the network", async () => {
+    const relayer = service(fakeBackend());
+    await expect(relayer.quote(BURN, 6)).rejects.toBeInstanceOf(ValidationError);
+  });
+
+  it("serves several chains and checks the message against the requested one", async () => {
+    const relayer = new SettlementRelayer({
+      backend: fakeBackend(),
+      sourceChains: [findSourceChain(6)!, ARC],
+      minPayoutUnits: 0n,
+      xlmFloorStroops: 0n,
+      pollAttestationImpl: (async () => ({
+        message: `0x${message().toString("hex")}`,
+        attestation: "0xbeef",
+      })) as typeof import("../src/relayer.js").pollAttestation,
+    });
+
+    await expect(relayer.quote(BURN, 26)).resolves.toMatchObject({ sourceDomain: 26 });
+    await expect(relayer.quote(BURN, 6)).rejects.toBeInstanceOf(RelayRejectedError);
   });
 
   it("rejects an invalid burn hash before touching the network", async () => {
     const relayer = service(fakeBackend());
-    await expect(relayer.quote("0x1234")).rejects.toBeInstanceOf(ValidationError);
+    await expect(relayer.quote("0x1234", 26)).rejects.toBeInstanceOf(ValidationError);
   });
 
   it("refuses when the relayer account has no USDC trustline", async () => {
     const relayer = service(
       fakeBackend({ checkReady: async () => ({ exists: true, hasTrustline: false }) }),
     );
-    await expect(relayer.quote(BURN)).rejects.toBeInstanceOf(RelayerNotReadyError);
+    await expect(relayer.quote(BURN, 26)).rejects.toBeInstanceOf(RelayerNotReadyError);
   });
 
   it("refuses when the relayer XLM balance is below the floor", async () => {
     const relayer = service(fakeBackend({ readBalanceStroops: async () => 1n }));
-    await expect(relayer.quote(BURN)).rejects.toBeInstanceOf(RelayerNotReadyError);
+    await expect(relayer.quote(BURN, 26)).rejects.toBeInstanceOf(RelayerNotReadyError);
   });
 
   it("refuses to settle an already indexed message", async () => {
     const relayer = service(fakeBackend(), { alreadyIndexed: () => true });
-    await expect(relayer.quote(BURN)).rejects.toBeInstanceOf(SettlementAlreadyIndexedError);
+    await expect(relayer.quote(BURN, 26)).rejects.toBeInstanceOf(SettlementAlreadyIndexedError);
   });
 
   it("maps an Iris timeout to a retryable attestation pending error", async () => {
     const relayer = new SettlementRelayer({
       backend: fakeBackend(),
-      sourceDomain: 26,
+      sourceChains: [ARC],
       minPayoutUnits: 0n,
       xlmFloorStroops: 0n,
       pollAttestationImpl: (async () => {
@@ -270,7 +293,7 @@ describe("SettlementRelayer", () => {
       }) as typeof import("../src/relayer.js").pollAttestation,
     });
 
-    await expect(relayer.quote(BURN)).rejects.toBeInstanceOf(AttestationPendingError);
+    await expect(relayer.quote(BURN, 26)).rejects.toBeInstanceOf(AttestationPendingError);
   });
 
   it("maps a backend submission error to an upstream error", async () => {
@@ -281,7 +304,7 @@ describe("SettlementRelayer", () => {
         },
       }),
     );
-    const quote = await relayer.quote(BURN);
+    const quote = await relayer.quote(BURN, 26);
     await expect(relayer.settle(quote)).rejects.toBeInstanceOf(UpstreamError);
   });
 
@@ -296,11 +319,11 @@ describe("SettlementRelayer", () => {
     const metrics = new RelayMetrics(true);
     const relayer = service(fakeBackend({ submit }), { metrics });
 
-    const first = relayer.relay(BURN);
+    const first = relayer.relay(BURN, 26);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(submit).toHaveBeenCalledTimes(1);
 
-    await expect(relayer.relay(BURN)).rejects.toBeInstanceOf(SettlementInProgressError);
+    await expect(relayer.relay(BURN, 26)).rejects.toBeInstanceOf(SettlementInProgressError);
     expect(metrics.render()).toContain('onderhaus_relay_requests_total{outcome="settlement_in_progress"} 1');
 
     resolveSubmit?.({

@@ -207,7 +207,7 @@ trustline. The endpoint is testnet only and needs no API key.
 ```bash
 curl -X POST http://127.0.0.1:3000/v1/relay \
   -H 'content-type: application/json' \
-  -d '{"burnTxHash":"0x..."}'
+  -d '{"burnTxHash":"0x...","sourceDomain":26}'
 ```
 
 The response carries the settlement transaction hash, the message id, the forwarded amount,
@@ -482,7 +482,7 @@ See [`.env.example`](.env.example) for the full list with notes. The values that
 | `SETTLEMENT_POLL_INTERVAL_MS` | Indexer polling interval. Defaults to 5000. |
 | `RELAYER_SECRET_KEY` | Stellar key for the on-demand relayer. Set with `RELAYER_CONTRACT_ID` to enable `POST /v1/relay`. Testnet only. |
 | `RELAYER_CONTRACT_ID` | Settlement contract the relay endpoint accepts burns for. |
-| `RELAYER_SOURCE_DOMAIN` | CCTP source domain expected in the burn message. Defaults to 26 for Arc. |
+| `RELAYER_SOURCE_DOMAINS` | Comma separated CCTP source domains the relayer serves. Each must be in the source chain registry (6 for Base, 26 for Arc). Defaults to 26. A relay request names its `sourceDomain` and the burn message must match it. |
 | `RELAYER_MIN_PAYOUT` | Minimum relayer payout in Stellar USDC units. Defaults to 0.005. |
 | `RELAYER_XLM_FLOOR` | Refuse relay work below this XLM balance. Defaults to 1. |
 | `RELAYER_RATE_LIMIT_PER_MINUTE` | Per-address limit for `POST /v1/relay`. Defaults to 30. |

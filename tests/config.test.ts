@@ -93,10 +93,16 @@ describe("loadConfig", () => {
       }),
     );
 
-    expect(config.relayerSourceDomain).toBe(26);
+    expect(config.relayerSourceDomains).toEqual([26]);
     expect(config.relayerMinPayoutUnits).toBe(50_000n);
     expect(config.relayerXlmFloorStroops).toBe(10_000_000n);
     expect(config.relayerRateLimitPerMinute).toBe(30);
+  });
+
+  it("rejects a relayer source domain outside the registry", () => {
+    expect(() => loadConfig(env({ RELAYER_SOURCE_DOMAINS: "26,999" }))).toThrow(ConfigError);
+    expect(() => loadConfig(env({ RELAYER_SOURCE_DOMAINS: "26,26" }))).toThrow(ConfigError);
+    expect(() => loadConfig(env({ RELAYER_SOURCE_DOMAINS: "arc" }))).toThrow(ConfigError);
   });
 
   it("parses explicit relayer terms", () => {
@@ -104,14 +110,14 @@ describe("loadConfig", () => {
       env({
         RELAYER_SECRET_KEY: SECRET,
         RELAYER_CONTRACT_ID: SETTLEMENT_CONTRACT,
-        RELAYER_SOURCE_DOMAIN: "0",
+        RELAYER_SOURCE_DOMAINS: "6,26",
         RELAYER_MIN_PAYOUT: "0.01",
         RELAYER_XLM_FLOOR: "2.5",
         RELAYER_RATE_LIMIT_PER_MINUTE: "10",
       }),
     );
 
-    expect(config.relayerSourceDomain).toBe(0);
+    expect(config.relayerSourceDomains).toEqual([6, 26]);
     expect(config.relayerMinPayoutUnits).toBe(100_000n);
     expect(config.relayerXlmFloorStroops).toBe(25_000_000n);
     expect(config.relayerRateLimitPerMinute).toBe(10);

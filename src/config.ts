@@ -9,6 +9,7 @@
 
 import { AmountFormatError, parseFixed } from "./amounts.js";
 import { arcNativeDecimals } from "./arc.js";
+import { DEFAULT_SOURCE_DOMAINS, resolveSourceChains } from "./source-chains.js";
 
 export type Network = "mainnet" | "testnet";
 
@@ -34,7 +35,7 @@ export interface Config {
   readonly ipRateLimitPerMinute: number;
   readonly relayerSecretKey: string | undefined;
   readonly relayerContractId: string | undefined;
-  readonly relayerSourceDomain: number;
+  readonly relayerSourceDomains: readonly number[];
   readonly relayerMinPayoutUnits: bigint;
   readonly relayerXlmFloorStroops: bigint;
   readonly relayerRateLimitPerMinute: number;
@@ -80,14 +81,24 @@ function boolean(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boole
   throw new ConfigError(`${name} must be true or false, got ${JSON.stringify(raw)}`);
 }
 
-function nonNegativeInteger(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
-  const raw = env[name];
-  if (raw === undefined || raw.trim() === "") return fallback;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    throw new ConfigError(`${name} must be a non-negative integer, got ${JSON.stringify(raw)}`);
+function sourceDomains(env: NodeJS.ProcessEnv, name: string): number[] {
+  const raw = env[name]?.trim();
+  const domains =
+    raw === undefined || raw === ""
+      ? [...DEFAULT_SOURCE_DOMAINS]
+      : raw.split(",").map((part) => {
+          const value = Number(part.trim());
+          if (part.trim() === "" || !Number.isInteger(value) || value < 0) {
+            throw new ConfigError(`${name} must be a comma separated list of CCTP domain ids, got ${JSON.stringify(raw)}`);
+          }
+          return value;
+        });
+  try {
+    resolveSourceChains(domains);
+  } catch (err) {
+    throw new ConfigError(`${name}: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return parsed;
+  return domains;
 }
 
 function optionalStellarSecret(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -200,7 +211,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ipRateLimitPerMinute: integer(env, "IP_RATE_LIMIT_PER_MINUTE", 600),
     relayerSecretKey,
     relayerContractId,
-    relayerSourceDomain: nonNegativeInteger(env, "RELAYER_SOURCE_DOMAIN", 26),
+    relayerSourceDomains: sourceDomains(env, "RELAYER_SOURCE_DOMAINS"),
     relayerMinPayoutUnits: usdcToStellarUnits(relayerMinPayout),
     relayerXlmFloorStroops: xlmToStroops(relayerXlmFloor),
     relayerRateLimitPerMinute: integer(env, "RELAYER_RATE_LIMIT_PER_MINUTE", 30),

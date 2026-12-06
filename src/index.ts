@@ -27,6 +27,7 @@ import { createApp, registerRoutes } from "./server.js";
 import type { RouteLeg } from "./server.js";
 import { RelayMetrics } from "./metrics.js";
 import { SettlementRelayer } from "./relay-service.js";
+import { resolveSourceChains } from "./source-chains.js";
 import { StellarRelayBackend } from "./stellar-relay-backend.js";
 import { formatFixed } from "./amounts.js";
 
@@ -102,7 +103,7 @@ async function main(): Promise<void> {
     });
     relay = new SettlementRelayer({
       backend,
-      sourceDomain: config.relayerSourceDomain,
+      sourceChains: resolveSourceChains(config.relayerSourceDomains),
       minPayoutUnits: config.relayerMinPayoutUnits,
       xlmFloorStroops: config.relayerXlmFloorStroops,
       pollIntervalMs: config.attestationPollIntervalMs,
@@ -132,7 +133,7 @@ async function main(): Promise<void> {
       {
         relayer: relayerKeypair.publicKey(),
         contractId: config.relayerContractId,
-        sourceDomain: config.relayerSourceDomain,
+        sourceDomains: config.relayerSourceDomains,
         minPayoutUnits: config.relayerMinPayoutUnits.toString(),
       },
       "on-demand relay endpoint enabled",

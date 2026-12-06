@@ -4,9 +4,9 @@ import { formatFixed, parseFixed } from "../src/amounts.js";
 import { applyEnvFile } from "../src/env-file.js";
 import { RelayerError } from "../src/relayer.js";
 import { SettlementRelayer } from "../src/relay-service.js";
+import { resolveSourceChains } from "../src/source-chains.js";
 import { StellarRelayBackend } from "../src/stellar-relay-backend.js";
 
-const ARC_DOMAIN = 26;
 const USDC_DECIMALS = 7;
 const DEFAULT_MIN_PAYOUT = "0.005";
 
@@ -38,6 +38,11 @@ async function main(): Promise<void> {
   if (!contractId) throw new RelayerError("--contract is required");
   if (!burnTxHash) throw new RelayerError("--burn is required");
 
+  const sourceDomain = Number(readFlag("source-domain") ?? "26");
+  if (!Number.isInteger(sourceDomain) || sourceDomain < 0) {
+    throw new RelayerError("--source-domain must be a CCTP domain id");
+  }
+
   const keyEnv = readFlag("relayer-key-env") ?? "STELLAR_BURNER_SECRET_KEY";
   const keypair = Keypair.fromSecret(requiredEnv(keyEnv));
   const minPayout = parseFixed(readFlag("min-payout") ?? DEFAULT_MIN_PAYOUT, USDC_DECIMALS, "Minimum payout");
@@ -46,12 +51,12 @@ async function main(): Promise<void> {
   const backend = new StellarRelayBackend({ contractId, keypair, rpcUrl });
   const relayer = new SettlementRelayer({
     backend,
-    sourceDomain: ARC_DOMAIN,
+    sourceChains: resolveSourceChains([sourceDomain]),
     minPayoutUnits: minPayout,
     xlmFloorStroops: 0n,
   });
 
-  const quote = await relayer.quote(burnTxHash);
+  const quote = await relayer.quote(burnTxHash, sourceDomain);
   process.stdout.write(
     [
       "",

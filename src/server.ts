@@ -139,10 +139,11 @@ const settlementQuerySchema = {
 
 const relayBodySchema = {
   type: "object",
-  required: ["burnTxHash"],
+  required: ["burnTxHash", "sourceDomain"],
   additionalProperties: false,
   properties: {
     burnTxHash: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" },
+    sourceDomain: { type: "integer", minimum: 0 },
   },
 } as const;
 
@@ -392,8 +393,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     },
     async (request, reply) => {
       if (!relay) throw new RelayUnavailableError();
-      const { burnTxHash } = request.body as { burnTxHash: string };
-      const result = await relay.relay(burnTxHash);
+      const { burnTxHash, sourceDomain } = request.body as { burnTxHash: string; sourceDomain: number };
+      const result = await relay.relay(burnTxHash, sourceDomain);
       return reply.code(200).send(serializeRelayResult(result));
     },
   );

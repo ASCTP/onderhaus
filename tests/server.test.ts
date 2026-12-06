@@ -292,7 +292,7 @@ describe("POST /v1/complete", () => {
     const response = await app.inject({
       method: "POST",
       url: "/v1/complete",
-      payload: { burnTxHash: VALID_BURN_TX },
+      payload: { burnTxHash: VALID_BURN_TX, sourceDomain: 26 },
       headers: { authorization: `Bearer ${rawKey}` },
     });
     expect(response.statusCode).toBe(400);
@@ -638,12 +638,25 @@ describe("public dashboard API", () => {
 });
 
 describe("POST /v1/relay", () => {
+  it("requires the source domain", async () => {
+    const { app } = await buildApp({ relay: true });
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/relay",
+      payload: { burnTxHash: VALID_BURN_TX },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.code).toBe("validation_error");
+    await app.close();
+  });
+
   it("answers 501 when no relayer key or contract is configured", async () => {
     const { app } = await buildApp();
     const response = await app.inject({
       method: "POST",
       url: "/v1/relay",
-      payload: { burnTxHash: VALID_BURN_TX },
+      payload: { burnTxHash: VALID_BURN_TX, sourceDomain: 26 },
     });
 
     expect(response.statusCode).toBe(501);
@@ -656,11 +669,11 @@ describe("POST /v1/relay", () => {
     const response = await app.inject({
       method: "POST",
       url: "/v1/relay",
-      payload: { burnTxHash: VALID_BURN_TX },
+      payload: { burnTxHash: VALID_BURN_TX, sourceDomain: 26 },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(relayMock).toHaveBeenCalledWith(VALID_BURN_TX);
+    expect(relayMock).toHaveBeenCalledWith(VALID_BURN_TX, 26);
     expect(response.json()).toMatchObject({
       txHash: "settle-tx",
       message: { sourceDomain: 26, nonce: "ab".repeat(32) },
@@ -689,7 +702,7 @@ describe("POST /v1/relay", () => {
 
   it("applies the relay address limit independently of the API limit", async () => {
     const { app } = await buildApp({ relay: true, relayRateLimit: 1 });
-    const body = { burnTxHash: VALID_BURN_TX };
+    const body = { burnTxHash: VALID_BURN_TX, sourceDomain: 26 };
     const first = await app.inject({ method: "POST", url: "/v1/relay", payload: body });
     const second = await app.inject({ method: "POST", url: "/v1/relay", payload: body });
 

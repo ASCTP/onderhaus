@@ -11,6 +11,7 @@ import {
   ValidationError,
 } from "./errors.js";
 import type { RelayMetrics } from "./metrics.js";
+import type { SourceChain } from "./source-chains.js";
 import {
   RelayerError,
   addressBytes32,
@@ -89,10 +90,10 @@ export interface RelayResult extends RelaySubmission {
 
 export interface SettlementRelayerOptions {
   readonly backend: RelayBackend;
-  readonly sourceDomain: number;
+  /** Chains this relayer serves. A request names its chain and must match one of these. */
+  readonly sourceChains: readonly SourceChain[];
   readonly minPayoutUnits: bigint;
   readonly xlmFloorStroops: bigint;
-  readonly sourceDecimals?: number;
   readonly destinationDecimals?: number;
   readonly pollIntervalMs?: number;
   readonly pollTimeoutMs?: number;
@@ -104,10 +105,9 @@ export interface SettlementRelayerOptions {
 
 export class SettlementRelayer {
   private readonly backend: RelayBackend;
-  private readonly sourceDomain: number;
+  private readonly sourceChains: ReadonlyMap<number, SourceChain>;
   private readonly minPayoutUnits: bigint;
   private readonly xlmFloorStroops: bigint;
-  private readonly sourceDecimals: number;
   private readonly destinationDecimals: number;
   private readonly pollIntervalMs: number | undefined;
   private readonly pollTimeoutMs: number | undefined;
@@ -120,10 +120,9 @@ export class SettlementRelayer {
 
   constructor(options: SettlementRelayerOptions) {
     this.backend = options.backend;
-    this.sourceDomain = options.sourceDomain;
+    this.sourceChains = new Map(options.sourceChains.map((chain) => [chain.domain, chain]));
     this.minPayoutUnits = options.minPayoutUnits;
     this.xlmFloorStroops = options.xlmFloorStroops;
-    this.sourceDecimals = options.sourceDecimals ?? 6;
     this.destinationDecimals = options.destinationDecimals ?? 7;
     this.pollIntervalMs = options.pollIntervalMs;
     this.pollTimeoutMs = options.pollTimeoutMs;
@@ -137,23 +136,29 @@ export class SettlementRelayer {
    * Validates a burn and computes its payout without submitting anything. The CLI uses
    * this to show the quote before spending XLM, and the HTTP path calls it inside relay().
    */
-  async quote(burnTxHash: string): Promise<RelayQuote> {
+  async quote(burnTxHash: string, sourceDomain: number): Promise<RelayQuote> {
     if (!BURN_HASH.test(burnTxHash)) {
       throw new ValidationError("burnTxHash must be a 0x-prefixed 32 byte transaction hash.");
     }
+    const chain = this.sourceChains.get(sourceDomain);
+    if (!chain) {
+      throw new ValidationError(
+        `Source domain ${sourceDomain} is not served by this relayer. Served domains: ${[...this.sourceChains.keys()].join(", ")}.`,
+      );
+    }
 
-    const attestation = await this.attestationFor(burnTxHash);
+    const attestation = await this.attestationFor(burnTxHash, chain.domain);
     const message = this.parseMessage(attestation.message);
-    if (message.sourceDomain !== this.sourceDomain) {
+    if (message.sourceDomain !== chain.domain) {
       throw new RelayRejectedError(
-        `The burn is from source domain ${message.sourceDomain}, not the configured ${this.sourceDomain}.`,
+        `The burn is from source domain ${message.sourceDomain}, not the requested ${chain.domain}.`,
       );
     }
 
     await this.assertReady();
     const config = await this.readConfig();
     this.assertTargets(message, config);
-    const amount = scaleAmount(message.amount, this.sourceDecimals, this.destinationDecimals);
+    const amount = scaleAmount(message.amount, chain.usdcDecimals, this.destinationDecimals);
     this.assertFeeWithinCeiling(message, config, amount);
     const balance = await this.readBalance();
     if (balance < this.xlmFloorStroops) {
@@ -219,22 +224,22 @@ export class SettlementRelayer {
    * two HTTP callers from submitting duplicate transactions for the same burn while the
    * first is in flight. The chain remains the final duplicate check.
    */
-  async relay(burnTxHash: string): Promise<RelayResult> {
-    const key = burnTxHash.toLowerCase();
+  async relay(burnTxHash: string, sourceDomain: number): Promise<RelayResult> {
+    const key = `${sourceDomain}:${burnTxHash.toLowerCase()}`;
     if (this.inFlight.has(key)) {
       this.metrics?.recordRequest("settlement_in_progress");
       throw new SettlementInProgressError(`Settlement of ${burnTxHash} is already in progress.`);
     }
 
     this.metrics?.begin();
-    const work = this.execute(burnTxHash);
+    const work = this.execute(burnTxHash, sourceDomain);
     this.inFlight.set(key, work);
     return work;
   }
 
-  private async execute(burnTxHash: string): Promise<RelayResult> {
+  private async execute(burnTxHash: string, sourceDomain: number): Promise<RelayResult> {
     try {
-      const quote = await this.quote(burnTxHash);
+      const quote = await this.quote(burnTxHash, sourceDomain);
       const result = await this.settle(quote);
       this.metrics?.recordRequest("settled");
       return result;
@@ -242,16 +247,16 @@ export class SettlementRelayer {
       this.metrics?.recordRequest(err instanceof PaymasterError ? err.code : "internal_error");
       throw err;
     } finally {
-      this.inFlight.delete(burnTxHash.toLowerCase());
+      this.inFlight.delete(`${sourceDomain}:${burnTxHash.toLowerCase()}`);
       this.metrics?.end();
     }
   }
 
-  private async attestationFor(burnTxHash: string): Promise<{ message: string; attestation: string }> {
+  private async attestationFor(burnTxHash: string, sourceDomain: number): Promise<{ message: string; attestation: string }> {
     try {
       return await this.poll({
         burnTxHash,
-        sourceDomain: this.sourceDomain,
+        sourceDomain,
         pollIntervalMs: this.pollIntervalMs,
         timeoutMs: this.pollTimeoutMs,
       });
