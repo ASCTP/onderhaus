@@ -1,0 +1,51 @@
+# One deployment serves one network. Run a second copy with its own env file and volumes for
+# the other network, and point each hostname at its own copy.
+#
+#   cp .env.example .env
+#   # set NETWORK, RELAYER_SECRET_KEY, RELAYER_CONTRACT_ID, SETTLEMENT_CONTRACT_ID
+#   SITE_ADDRESS=testnet.onder.haus docker compose up -d --build
+#
+# The API is not published on a host port. Only the web service is reachable from outside,
+# and it proxies the public routes.
+services:
+  api:
+    build:
+      context: .
+      target: service
+    env_file: .env
+    environment:
+      DATABASE_PATH: /data/onderhaus.db
+    volumes:
+      - data:/data
+    restart: unless-stopped
+
+  indexer:
+    build:
+      context: .
+      target: service
+    command: ["pnpm", "exec", "tsx", "scripts/index-settlements.ts"]
+    env_file: .env
+    environment:
+      DATABASE_PATH: /data/onderhaus.db
+    volumes:
+      - data:/data
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      target: web
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy:/data
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  data:
+  caddy:

@@ -1,0 +1,14 @@
+{$SITE_ADDRESS:localhost} {
+	encode gzip
+
+	@api path /v1/public/* /v1/relay /healthz /readyz
+	handle @api {
+		reverse_proxy api:3000
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

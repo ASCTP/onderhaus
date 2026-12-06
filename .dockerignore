@@ -1,0 +1,14 @@
+node_modules
+dashboard/node_modules
+dist
+dashboard/dist
+contracts/target
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+.env.*
+!.env.example
+.git
+.github
