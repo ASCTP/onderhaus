@@ -70,11 +70,13 @@ async function main(): Promise<void> {
     logger: (line) => process.stdout.write(`${line}\n`),
   });
 
-  process.once("SIGINT", () => {
-    indexer.stop();
-    store.close();
-    process.exit(0);
-  });
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, () => {
+      indexer.stop();
+      store.close();
+      process.exit(0);
+    });
+  }
 
   if (once) {
     const inserted = await indexer.runOnce();
