@@ -1,15 +1,19 @@
 # Onderhaus
 
-**Onderhaus** (say it "on the house"): cross-chain USDC payments between Arc and Stellar
-where the recipient needs no gas. The gas is on the house.
+**Onderhaus** (say it "on the house"): trustless USDC settlement from CCTP V2 source chains
+to Stellar. An open-source Soroban settlement contract receives the mint, takes its fee on
+chain, pays the relayer that submitted the settlement, and forwards the rest to the
+recipient. Relayers are permissionless and recipients never hold XLM.
 
-A recipient receives native USDC without ever holding the destination chain's gas token. The
-sender burns USDC through CCTP V2 as usual, then hands the burn hash to Onderhaus, which
-submits the completion and pays the fee from its own funded account. The completion calls
-come from the `@asctp/parabola` SDK.
+The sender burns USDC through CCTP V2 with the settlement contract as mint recipient and a
+hook that names the final recipient. Any relayer can then submit the attested message. This
+repository holds the contract, a reference relayer with a public API, an indexer that reads
+settlement events, and a public dashboard.
 
-Both directions are supported. Arc to Stellar settles on Stellar and costs XLM. Stellar to
-Arc settles on Arc, where gas is paid in native USDC, and is funded from a second account.
+The service also runs the original paymaster path, which completes transfers in both
+directions from a funded operator account through the `@asctp/parabola` SDK. Arc to Stellar
+settles on Stellar and costs XLM. Stellar to Arc settles on Arc, where gas is paid in native
+USDC.
 
 ## Stage
 

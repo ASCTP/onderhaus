@@ -49,5 +49,7 @@
     "typescript": "^5.6.0",
     "vitest": "^2.1.0"
   },
+  "repository": { "type": "git", "url": "git+https://github.com/ASCTP/onderhaus.git" },
+  "bugs": { "url": "https://github.com/ASCTP/onderhaus/issues" },
   "license": "MIT"
 }
