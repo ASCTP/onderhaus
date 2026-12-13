@@ -1,7 +1,7 @@
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import { HookError, buildSettlementHook } from "../src/hook.js";
-import { parseSettlementMessage } from "../src/relayer.js";
+import { earliestTimeForFee, feeAt, parseSettlementMessage } from "../src/relayer.js";
 import { SETTLEMENT_CONTRACT, STELLAR_ACCOUNT, buildHook, buildMessage } from "./cctp-fixture.js";
 
 describe("buildSettlementHook", () => {
@@ -84,5 +84,114 @@ describe("buildSettlementHook", () => {
     const hook = buildSettlementHook({ recipient, fee: 1n });
 
     expect(hook.length).toBe(32 + 56 + 16);
+  });
+});
+
+describe("fee ramp hooks", () => {
+  const RAMP = { maxFee: 50n, start: 1_000n, durationSecs: 100 };
+
+  it("round trips through the relayer's message parser", () => {
+    const hook = buildSettlementHook({ recipient: STELLAR_ACCOUNT, ramp: RAMP });
+    const parsed = parseSettlementMessage(buildMessage(hook, 5_000_000n));
+
+    expect(parsed.recipient).toBe(STELLAR_ACCOUNT);
+    expect(parsed.fee).toBe(50n);
+    expect(parsed.ramp).toEqual({ start: 1_000n, durationSecs: 100 });
+  });
+
+  it("is version 1 with a 28 byte payload", () => {
+    const flat = buildSettlementHook({ recipient: STELLAR_ACCOUNT, fee: 50n });
+    const ramp = buildSettlementHook({ recipient: STELLAR_ACCOUNT, ramp: RAMP });
+
+    expect(flat.readUInt32BE(24)).toBe(0);
+    expect(ramp.readUInt32BE(24)).toBe(1);
+    expect(ramp.length - flat.length).toBe(12);
+  });
+
+  it("checks the maximum fee against the contract ceiling", () => {
+    expect(() =>
+      buildSettlementHook({
+        recipient: STELLAR_ACCOUNT,
+        ramp: { ...RAMP, maxFee: 101n },
+        burn: { amount: 100n, sourceDecimals: 7, maxFeeBps: 10_000 / 100 },
+      }),
+    ).toThrow(HookError);
+    expect(() =>
+      buildSettlementHook({
+        recipient: STELLAR_ACCOUNT,
+        ramp: { ...RAMP, maxFee: 1n },
+        burn: { amount: 100n, sourceDecimals: 7, maxFeeBps: 10_000 / 100 },
+      }),
+    ).not.toThrow();
+  });
+
+  it("rejects a start or duration that does not fit its field", () => {
+    expect(() =>
+      buildSettlementHook({ recipient: STELLAR_ACCOUNT, ramp: { ...RAMP, start: -1n } }),
+    ).toThrow(HookError);
+    expect(() =>
+      buildSettlementHook({ recipient: STELLAR_ACCOUNT, ramp: { ...RAMP, start: 1n << 64n } }),
+    ).toThrow(HookError);
+    expect(() =>
+      buildSettlementHook({ recipient: STELLAR_ACCOUNT, ramp: { ...RAMP, durationSecs: -1 } }),
+    ).toThrow(HookError);
+    expect(() =>
+      buildSettlementHook({ recipient: STELLAR_ACCOUNT, ramp: { ...RAMP, durationSecs: 2 ** 32 } }),
+    ).toThrow(HookError);
+  });
+});
+
+describe("feeAt", () => {
+  // The same vectors the contract tests check against its own fee_at.
+  const ramp = { start: 1_000n, durationSecs: 100 };
+
+  it("charges nothing up to the start, then grows linearly to the maximum", () => {
+    expect(feeAt(50n, ramp, 0n)).toBe(0n);
+    expect(feeAt(50n, ramp, 1_000n)).toBe(0n);
+    expect(feeAt(50n, ramp, 1_001n)).toBe(0n);
+    expect(feeAt(50n, ramp, 1_050n)).toBe(25n);
+    expect(feeAt(50n, ramp, 1_099n)).toBe(49n);
+    expect(feeAt(50n, ramp, 1_100n)).toBe(50n);
+    expect(feeAt(50n, ramp, 9_999_999n)).toBe(50n);
+  });
+
+  it("is flat at the maximum when the duration is zero", () => {
+    expect(feeAt(50n, { start: 1_000n, durationSecs: 0 }, 10n)).toBe(50n);
+  });
+
+  it("never decreases and never exceeds the maximum", () => {
+    for (const [maxFee, start, durationSecs] of [
+      [50n, 1_000n, 100],
+      [1n, 0n, 7],
+      [999_999n, 5n, 3_600],
+      [0n, 10n, 10],
+      [123n, 50n, 1],
+    ] as const) {
+      let previous = 0n;
+      for (let at = 0n; at < start + BigInt(durationSecs) + 20n; at += 1n) {
+        const fee = feeAt(maxFee, { start, durationSecs }, at);
+        expect(fee).toBeGreaterThanOrEqual(previous);
+        expect(fee).toBeLessThanOrEqual(maxFee);
+        previous = fee;
+      }
+      expect(previous).toBe(maxFee);
+    }
+  });
+});
+
+describe("earliestTimeForFee", () => {
+  const ramp = { start: 1_000n, durationSecs: 100 };
+
+  it("returns the first second at which the ramp reaches the target", () => {
+    for (const target of [1n, 10n, 25n, 49n, 50n]) {
+      const at = earliestTimeForFee(50n, ramp, target)!;
+      expect(feeAt(50n, ramp, at)).toBeGreaterThanOrEqual(target);
+      expect(feeAt(50n, ramp, at - 1n)).toBeLessThan(target);
+    }
+  });
+
+  it("is the start for a zero target and undefined above the maximum", () => {
+    expect(earliestTimeForFee(50n, ramp, 0n)).toBe(1_000n);
+    expect(earliestTimeForFee(50n, ramp, 51n)).toBeUndefined();
   });
 });

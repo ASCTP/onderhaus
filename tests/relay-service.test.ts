@@ -10,6 +10,7 @@ import {
   ValidationError,
 } from "../src/errors.js";
 import { RelayMetrics } from "../src/metrics.js";
+import { buildSettlementHook } from "../src/hook.js";
 import { RelayerError } from "../src/relayer.js";
 import {
   SettlementRelayer,
@@ -392,5 +393,78 @@ describe("SettlementRelayer", () => {
     await expect(first).resolves.toMatchObject({ txHash: "settle-tx" });
     expect(metrics.render()).toContain("onderhaus_relay_in_flight 0");
     expect(metrics.render()).toContain("onderhaus_relay_settlements_total 1");
+  });
+});
+
+describe("SettlementRelayer with a fee ramp", () => {
+  const START = 1_900_000_000n;
+  const RAMP_RECIPIENT = "GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI";
+
+  function rampService() {
+    const hook = buildSettlementHook({
+      recipient: RAMP_RECIPIENT,
+      ramp: { maxFee: 100_000n, start: START, durationSecs: 100 },
+    });
+    const rampMessage = buildMessage(hook, 500_000n, {
+      handler: contractBytes(TOKEN_MESSENGER),
+      mintRecipient: contractBytes(SETTLEMENT_CONTRACT),
+      destinationCaller: contractBytes(SETTLEMENT_CONTRACT),
+      sourceDomain: 26,
+    });
+    return new SettlementRelayer({
+      backend: fakeBackend(),
+      sourceChains: [ARC],
+      minPayoutUnits: 50_000n,
+      xlmFloorStroops: 1_0000000n,
+      pollAttestationImpl: (async () => ({
+        message: `0x${rampMessage.toString("hex")}`,
+        attestation: "0xbeef",
+      })) as typeof import("../src/relayer.js").pollAttestation,
+    });
+  }
+
+  it("quotes the fee as it stands now and when the relayer share first clears the floor", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Number(START + 50n) * 1000);
+      const quote = await rampService().quote(BURN, 26);
+
+      expect(quote.maxFee).toBe(100_000n);
+      expect(quote.fee).toBe(50_000n);
+      expect(quote.relayerFee).toBe(35_000n);
+      expect(quote.treasuryFee).toBe(15_000n);
+      expect(quote.ramp).toEqual({ start: START, durationSecs: 100 });
+      expect(quote.profitableAt).toBe(START + 72n);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses to settle while the ramp pays below the payout floor", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Number(START + 50n) * 1000);
+      const relayer = rampService();
+      const quote = await relayer.quote(BURN, 26);
+
+      await expect(relayer.settle(quote)).rejects.toBeInstanceOf(PayoutBelowFloorError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("settles once the ramp has risen past the floor", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Number(START + 80n) * 1000);
+      const relayer = rampService();
+      const quote = await relayer.quote(BURN, 26);
+
+      expect(quote.fee).toBe(80_000n);
+      expect(quote.relayerFee).toBe(56_000n);
+      await expect(relayer.settle(quote)).resolves.toMatchObject({ txHash: "settle-tx" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

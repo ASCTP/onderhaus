@@ -189,6 +189,28 @@ rest to the recipient in one transaction. The fee split and the maximum fee are 
 constructor and the contract has no admin surface, so the terms a sender relies on cannot be
 changed after deployment.
 
+### Fee ramp
+
+The hook carries the fee terms in one of two versions. Version 0 is a flat fee, and the
+contract charges exactly that amount. Version 1 is a fee ramp, which lets relayers compete
+on price. The hook names a maximum fee, a start timestamp, and a duration. The fee is zero
+at the start, grows linearly, and reaches the maximum once the duration has passed. Only
+one relayer can settle a message, so the relayer with the lowest costs settles first and
+earns a smaller fee, and the sender never pays more than the maximum it signed in the burn.
+
+```
+fee(at) = 0                                  at <= start
+        = maximum * (at - start) / duration  start < at < start + duration
+        = maximum                            at >= start + duration
+```
+
+A duration of zero makes the fee flat at the maximum. The maximum is checked against the
+contract ceiling when the message is settled, so a ramp cannot be used to exceed it. The
+contract exposes `fee_at(max_fee, start, duration, at)` as a pure function, and the
+relayer's quote reports the fee as it stands now, the maximum, and the first ledger second
+at which its share clears `RELAYER_MIN_PAYOUT`. `buildSettlementHook` accepts either a flat
+`fee` or a `ramp`, and checks the maximum against the contract ceiling before a burn exists.
+
 The testnet deployment used for the dashboard is
 `CARSIIMF4ERN5V2TTTQT4ACFFKJKKDZAD4RLV64B6D2I5S4UDFHPQN2R` with a 70/30 relayer/treasury
 split and a 500 bps maximum fee. The `settled` event carries the source domain and the CCTP
@@ -428,8 +450,9 @@ safe because the two hash formats cannot collide: a Stellar hash is bare and an 
 carries the `0x` prefix, so the same text is never valid for both legs.
 
 The contract path removes the off-band invoice and the API key from the settlement leg. The
-relayer fee is a public on-chain number, fixed per deployment, and any funded account with a
-USDC trustline can submit the settlement and claim it.
+relayer fee is a public on-chain number, and any funded account with a USDC trustline can
+submit the settlement and claim it. A sender who wants relayers to compete on price signs a
+[fee ramp](#fee-ramp), which starts at zero and rises to the maximum the sender chose.
 
 ## Security posture
 

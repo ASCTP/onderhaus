@@ -41,8 +41,8 @@ describe("parseSettlementMessage", () => {
   });
 
   it("rejects an unsupported hook version", () => {
-    expect(() => parseSettlementMessage(buildMessage(buildHook(C, 1n, 1)))).toThrow(
-      "Unsupported hook version 1",
+    expect(() => parseSettlementMessage(buildMessage(buildHook(C, 1n, 2)))).toThrow(
+      "Unsupported hook version 2",
     );
   });
 

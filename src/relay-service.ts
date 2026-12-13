@@ -14,9 +14,12 @@ import {
 import type { RelayMetrics } from "./metrics.js";
 import type { SourceChain } from "./source-chains.js";
 import {
+  type FeeRamp,
   RelayerError,
   addressBytes32,
   decodeMessageHex,
+  earliestTimeForFee,
+  feeAt,
   isZeroBytes32,
   parseSettlementMessage,
   pollAttestation,
@@ -26,6 +29,20 @@ import {
 const USDC_DECIMALS = 7;
 const BPS_DENOMINATOR = 10_000n;
 const BURN_HASH = /^0x[0-9a-fA-F]{64}$/;
+
+/** The earliest ledger second a ramp pays the relayer at least `minPayout`. */
+function profitableTime(
+  maxFee: bigint,
+  ramp: FeeRamp,
+  relayerBps: number,
+  minPayout: bigint,
+): bigint | undefined {
+  if (minPayout <= 0n) return ramp.start;
+  if (relayerBps <= 0) return undefined;
+  const bps = BigInt(relayerBps);
+  const feeNeeded = (minPayout * BPS_DENOMINATOR + bps - 1n) / bps;
+  return earliestTimeForFee(maxFee, ramp, feeNeeded);
+}
 
 export interface SettlementContractConfig {
   readonly usdc: string;
@@ -76,7 +93,17 @@ export interface RelayQuote {
   readonly nonce: string;
   readonly recipient: string;
   readonly amount: bigint;
+  /** The fee the contract charges if the settlement lands now. */
   readonly fee: bigint;
+  /** The most the burn can ever be charged. Equal to `fee` when the hook carries a flat fee. */
+  readonly maxFee: bigint;
+  /** Present when the hook carries a fee ramp. */
+  readonly ramp?: FeeRamp;
+  /**
+   * For a ramp, the earliest ledger second at which this relayer's share reaches its payout
+   * floor. Undefined when no ramp applies or the floor is unreachable.
+   */
+  readonly profitableAt?: bigint;
   readonly relayerFee: bigint;
   readonly treasuryFee: bigint;
   readonly minPayoutUnits: bigint;
@@ -175,7 +202,12 @@ export class SettlementRelayer {
       );
     }
 
-    const payout = relayerShare(message.fee, config.relayer_bps);
+    const nowSeconds = BigInt(Math.floor(Date.now() / 1000));
+    const fee = message.ramp ? feeAt(message.fee, message.ramp, nowSeconds) : message.fee;
+    const payout = relayerShare(fee, config.relayer_bps);
+    const profitableAt = message.ramp
+      ? profitableTime(message.fee, message.ramp, config.relayer_bps, this.minPayoutUnits)
+      : undefined;
     if (this.alreadyIndexed?.(message.sourceDomain, message.nonce)) {
       throw new SettlementAlreadyIndexedError(
         `Settlement ${message.sourceDomain}:${message.nonce} is already indexed.`,
@@ -190,9 +222,12 @@ export class SettlementRelayer {
       nonce: message.nonce,
       recipient: message.recipient,
       amount,
-      fee: message.fee,
+      fee,
+      maxFee: message.fee,
+      ...(message.ramp ? { ramp: message.ramp } : {}),
+      ...(profitableAt !== undefined ? { profitableAt } : {}),
       relayerFee: payout,
-      treasuryFee: message.fee - payout,
+      treasuryFee: fee - payout,
       minPayoutUnits: this.minPayoutUnits,
       xlmBalanceStroops: balance,
       messageHex: attestation.message,

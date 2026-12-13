@@ -7,9 +7,18 @@ export class RelayerError extends Error {
   }
 }
 
+/** A fee that grows linearly from zero at `start` to the maximum after `durationSecs`. */
+export interface FeeRamp {
+  /** Ledger timestamp in seconds. */
+  start: bigint;
+  durationSecs: number;
+}
+
 export interface SettlementMessage {
   amount: bigint;
+  /** The flat fee for hook version 0, and the maximum fee for a hook version 1 ramp. */
   fee: bigint;
+  ramp?: FeeRamp;
   recipient: string;
   sourceDomain: number;
   nonce: string;
@@ -45,6 +54,9 @@ const HOOK_LENGTH_OFFSET = 28;
 const HOOK_RECIPIENT_OFFSET = 32;
 const HOOK_HEADER_LEN = 32;
 const FEE_PAYLOAD_LEN = 16;
+const RAMP_PAYLOAD_LEN = 28;
+const HOOK_VERSION_FLAT = 0;
+const HOOK_VERSION_RAMP = 1;
 const BPS_DENOMINATOR = 10_000n;
 const IRIS_SANDBOX = "https://iris-api-sandbox.circle.com/v2";
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
@@ -61,7 +73,7 @@ export function parseSettlementMessage(message: Buffer): SettlementMessage {
   }
 
   const version = hook.readUInt32BE(HOOK_VERSION_OFFSET);
-  if (version !== 0) {
+  if (version !== HOOK_VERSION_FLAT && version !== HOOK_VERSION_RAMP) {
     throw new RelayerError(`Unsupported hook version ${version}`);
   }
 
@@ -82,7 +94,18 @@ export function parseSettlementMessage(message: Buffer): SettlementMessage {
 
   const trailing = hook.length - recipientEnd;
   let fee = 0n;
-  if (trailing === FEE_PAYLOAD_LEN) {
+  let ramp: FeeRamp | undefined;
+  if (version === HOOK_VERSION_RAMP) {
+    if (trailing !== RAMP_PAYLOAD_LEN) {
+      throw new RelayerError(`A fee ramp hook has ${trailing} trailing bytes, expected ${RAMP_PAYLOAD_LEN}`);
+    }
+    fee = readI128(hook.subarray(recipientEnd, recipientEnd + FEE_PAYLOAD_LEN));
+    if (fee < 0n) throw new RelayerError("The hook fee is negative");
+    ramp = {
+      start: hook.readBigUInt64BE(recipientEnd + FEE_PAYLOAD_LEN),
+      durationSecs: hook.readUInt32BE(recipientEnd + FEE_PAYLOAD_LEN + 8),
+    };
+  } else if (trailing === FEE_PAYLOAD_LEN) {
     fee = readI128(hook.subarray(recipientEnd, recipientEnd + FEE_PAYLOAD_LEN));
     if (fee < 0n) throw new RelayerError("The hook fee is negative");
   } else if (trailing !== 0) {
@@ -93,6 +116,7 @@ export function parseSettlementMessage(message: Buffer): SettlementMessage {
   return {
     amount,
     fee,
+    ...(ramp ? { ramp } : {}),
     recipient,
     sourceDomain: message.readUInt32BE(HEADER_SOURCE_DOMAIN_OFFSET),
     nonce: message.subarray(HEADER_NONCE_OFFSET, HEADER_NONCE_OFFSET + 32).toString("hex"),
@@ -111,6 +135,29 @@ export function addressBytes32(address: string): Buffer {
     throw new RelayerError(`Expected a Stellar contract address, got ${address}`);
   }
   return Buffer.from(StrKey.decodeContract(address));
+}
+
+/** The fee a ramp charges at `at` (ledger seconds). Mirrors the contract's `fee_at`. */
+export function feeAt(maxFee: bigint, ramp: FeeRamp, at: bigint): bigint {
+  if (maxFee < 0n) throw new RelayerError("The fee is negative");
+  const duration = BigInt(ramp.durationSecs);
+  if (duration === 0n) return maxFee;
+  if (at <= ramp.start) return 0n;
+  const elapsed = at - ramp.start;
+  if (elapsed >= duration) return maxFee;
+  return (maxFee * elapsed) / duration;
+}
+
+/**
+ * The earliest ledger second at which the ramp charges at least `targetFee`, or undefined if
+ * even the maximum falls short.
+ */
+export function earliestTimeForFee(maxFee: bigint, ramp: FeeRamp, targetFee: bigint): bigint | undefined {
+  if (targetFee > maxFee) return undefined;
+  const duration = BigInt(ramp.durationSecs);
+  if (targetFee <= 0n || duration === 0n) return ramp.start;
+  const elapsed = (targetFee * duration + maxFee - 1n) / maxFee;
+  return ramp.start + elapsed;
 }
 
 export function relayerShare(fee: bigint, relayerBps: number): bigint {

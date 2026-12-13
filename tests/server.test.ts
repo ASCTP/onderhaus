@@ -112,6 +112,7 @@ async function buildApp(
       recipient: VALID_RECIPIENT,
       amount: 5_000_000n,
       fee: 100_000n,
+      maxFee: 100_000n,
       relayerFee: 70_000n,
       treasuryFee: 30_000n,
       minPayoutUnits: 50_000n,

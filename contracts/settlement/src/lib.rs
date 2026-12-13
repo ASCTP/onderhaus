@@ -5,10 +5,16 @@
 //!
 //! The contract is the `mintRecipient` and `destinationCaller` on the source burn. It calls
 //! `receive_message` on the Stellar `MessageTransmitter`, which mints USDC to this contract,
-//! then splits the minted balance between the recipient named in the hook data and a
-//! treasury fee. The fee is carried in the optional integrator payload of the hook, so the
-//! sender agrees to it in the burn transaction and the contract only enforces the ceiling it
-//! was deployed with.
+//! then splits the minted balance between the recipient named in the hook data, the relayer
+//! that submitted the settlement, and a treasury fee. The fee terms are carried in the optional
+//! integrator payload of the hook, so the sender agrees to them in the burn transaction and the
+//! contract only enforces the ceiling it was deployed with.
+//!
+//! Two hook versions set the fee. Version 0 carries a flat fee. Version 1 carries a fee ramp:
+//! the fee starts at zero at a start time chosen by the sender, grows linearly, and reaches the
+//! sender's maximum after the ramp duration. Only one relayer can settle a message, so
+//! relayers compete on price by timing. A relayer with low costs settles early at a low fee, and
+//! the sender never pays more than the maximum it signed.
 //!
 //! The contract is small on purpose. It replaces the forwarder for the mint, parses the
 //! trailing hook data, and splits the tokens atomically. The relayer split and the fee
@@ -17,8 +23,7 @@
 
 use soroban_sdk::{
     address_payload::AddressPayload, contract, contractclient, contracterror, contractevent,
-    contractimpl, contracttype, panic_with_error, token, Address, Bytes, BytesN, Env,
-    MuxedAddress,
+    contractimpl, contracttype, panic_with_error, token, Address, Bytes, BytesN, Env, MuxedAddress,
 };
 
 /// The CCTP message header is 148 bytes and the burn body starts immediately after it.
@@ -39,8 +44,13 @@ const HOOK_VERSION_OFFSET: u32 = 24;
 const HOOK_LENGTH_OFFSET: u32 = 28;
 const HOOK_RECIPIENT_OFFSET: u32 = 32;
 const HOOK_HEADER_LEN: u32 = 32;
-const HOOK_VERSION: u32 = 0;
+/// Hook version 0 carries an optional flat fee.
+const HOOK_VERSION_FLAT: u32 = 0;
+/// Hook version 1 carries a fee ramp.
+const HOOK_VERSION_RAMP: u32 = 1;
 const FEE_PAYLOAD_LEN: u32 = 16;
+/// Version 1 payload: maximum fee (16 bytes), start timestamp (8 bytes), duration in seconds (4 bytes).
+const RAMP_PAYLOAD_LEN: u32 = 28;
 
 const BPS_DENOMINATOR: i128 = 10_000;
 
@@ -115,9 +125,16 @@ pub struct Settled {
     pub treasury_fee: i128,
 }
 
+struct FeeRamp {
+    start: u64,
+    duration: u32,
+}
+
 struct HookData {
     recipient: MuxedAddress,
+    /// The flat fee for version 0, and the maximum fee for version 1.
     fee: i128,
+    ramp: Option<FeeRamp>,
 }
 
 #[contract]
@@ -149,7 +166,12 @@ impl SettlementContract {
     /// Mints a CCTP message to this contract and splits the result. Permissionless: any
     /// relayer may submit a message, provided the burn named this contract as the
     /// destination caller or left the caller unrestricted.
-    pub fn settle(e: Env, relayer: Address, message: Bytes, attestation: Bytes) -> SettlementReceipt {
+    pub fn settle(
+        e: Env,
+        relayer: Address,
+        message: Bytes,
+        attestation: Bytes,
+    ) -> SettlementReceipt {
         relayer.require_auth();
 
         if message.len() < BODY_END_OFFSET {
@@ -168,7 +190,11 @@ impl SettlementContract {
             panic_with_error!(&e, SettlementError::InvalidMessageRecipient);
         }
 
-        let mint_bytes = read_bytes32(&e, &message, MESSAGE_BODY_OFFSET + BODY_MINT_RECIPIENT_OFFSET);
+        let mint_bytes = read_bytes32(
+            &e,
+            &message,
+            MESSAGE_BODY_OFFSET + BODY_MINT_RECIPIENT_OFFSET,
+        );
         let mint_recipient = Address::from_payload(&e, AddressPayload::ContractIdHash(mint_bytes));
         if mint_recipient != contract {
             panic_with_error!(&e, SettlementError::InvalidMintRecipient);
@@ -209,13 +235,23 @@ impl SettlementContract {
             panic_with_error!(&e, SettlementError::FeeTooHigh);
         }
 
+        let fee = match &parsed.ramp {
+            None => parsed.fee,
+            Some(ramp) => fee_at_time(
+                &e,
+                parsed.fee,
+                ramp.start,
+                ramp.duration,
+                e.ledger().timestamp(),
+            ),
+        };
+
         let relayer_bps = get_relayer_bps(&e);
-        let relayer_fee = parsed
-            .fee
+        let relayer_fee = fee
             .checked_mul(relayer_bps)
             .unwrap_or_else(|| panic_with_error!(&e, SettlementError::FeeTooHigh))
             / BPS_DENOMINATOR;
-        let treasury_fee = parsed.fee - relayer_fee;
+        let treasury_fee = fee - relayer_fee;
 
         if relayer_fee > 0 {
             let relayer_address: MuxedAddress = relayer.clone().into();
@@ -226,7 +262,7 @@ impl SettlementContract {
             token_client.transfer(&contract, &treasury, &treasury_fee);
         }
 
-        let payout = amount - parsed.fee;
+        let payout = amount - fee;
         token_client.transfer(&contract, &parsed.recipient, &payout);
 
         let receipt = SettlementReceipt {
@@ -235,7 +271,7 @@ impl SettlementContract {
             source_domain,
             nonce: nonce.clone(),
             amount,
-            fee: parsed.fee,
+            fee,
             relayer_fee,
             treasury_fee,
         };
@@ -251,6 +287,13 @@ impl SettlementContract {
         }
         .publish(&e);
         receipt
+    }
+
+    /// The fee a version 1 hook charges at `at` (a ledger timestamp in seconds). Zero up to and
+    /// including `start`, then linear in the elapsed seconds, and `max_fee` once `duration`
+    /// seconds have passed. A duration of zero makes the fee flat at `max_fee`.
+    pub fn fee_at(e: Env, max_fee: i128, start: u64, duration: u32, at: u64) -> i128 {
+        fee_at_time(&e, max_fee, start, duration, at)
     }
 
     pub fn get_config(e: Env) -> SettlementConfig {
@@ -290,6 +333,23 @@ fn get_relayer_bps(e: &Env) -> i128 {
     stored as i128
 }
 
+fn fee_at_time(e: &Env, max_fee: i128, start: u64, duration: u32, at: u64) -> i128 {
+    if max_fee < 0 {
+        panic_with_error!(e, SettlementError::InvalidFeePayload);
+    }
+    if at <= start {
+        return if duration == 0 { max_fee } else { 0 };
+    }
+    let elapsed = at - start;
+    if elapsed >= duration as u64 {
+        return max_fee;
+    }
+    max_fee
+        .checked_mul(elapsed as i128)
+        .unwrap_or_else(|| panic_with_error!(e, SettlementError::FeeTooHigh))
+        / duration as i128
+}
+
 fn read_u32(bytes: &Bytes, offset: u32) -> Option<u32> {
     let mut buf = [0u8; 4];
     for (index, slot) in buf.iter_mut().enumerate() {
@@ -308,13 +368,37 @@ fn read_bytes32(e: &Env, bytes: &Bytes, offset: u32) -> BytesN<32> {
     BytesN::from_array(e, &buf)
 }
 
+fn read_fee(e: &Env, hook: &Bytes, offset: u32) -> i128 {
+    let mut buf = [0u8; 16];
+    for (index, slot) in buf.iter_mut().enumerate() {
+        *slot = hook
+            .get(offset + index as u32)
+            .unwrap_or_else(|| panic_with_error!(e, SettlementError::InvalidFeePayload));
+    }
+    let value = i128::from_be_bytes(buf);
+    if value < 0 {
+        panic_with_error!(e, SettlementError::InvalidFeePayload);
+    }
+    value
+}
+
+fn read_u64(e: &Env, hook: &Bytes, offset: u32) -> u64 {
+    let mut buf = [0u8; 8];
+    for (index, slot) in buf.iter_mut().enumerate() {
+        *slot = hook
+            .get(offset + index as u32)
+            .unwrap_or_else(|| panic_with_error!(e, SettlementError::InvalidFeePayload));
+    }
+    u64::from_be_bytes(buf)
+}
+
 fn parse_hook(e: &Env, hook: &Bytes) -> HookData {
     if hook.len() < HOOK_HEADER_LEN {
         panic_with_error!(e, SettlementError::HookDataTooShort);
     }
     let version = read_u32(hook, HOOK_VERSION_OFFSET)
         .unwrap_or_else(|| panic_with_error!(e, SettlementError::HookDataTooShort));
-    if version != HOOK_VERSION {
+    if version != HOOK_VERSION_FLAT && version != HOOK_VERSION_RAMP {
         panic_with_error!(e, SettlementError::InvalidHookVersion);
     }
     let recipient_len = read_u32(hook, HOOK_LENGTH_OFFSET)
@@ -330,25 +414,34 @@ fn parse_hook(e: &Env, hook: &Bytes) -> HookData {
     let recipient = MuxedAddress::from_string_bytes(&strkey);
 
     let trailing = hook.len() - recipient_end;
+    if version == HOOK_VERSION_RAMP {
+        if trailing != RAMP_PAYLOAD_LEN {
+            panic_with_error!(e, SettlementError::InvalidFeePayload);
+        }
+        let fee = read_fee(e, hook, recipient_end);
+        let start = read_u64(e, hook, recipient_end + FEE_PAYLOAD_LEN);
+        let duration = read_u32(hook, recipient_end + FEE_PAYLOAD_LEN + 8)
+            .unwrap_or_else(|| panic_with_error!(e, SettlementError::InvalidFeePayload));
+        return HookData {
+            recipient,
+            fee,
+            ramp: Some(FeeRamp { start, duration }),
+        };
+    }
+
     let fee = if trailing == 0 {
         0
     } else if trailing == FEE_PAYLOAD_LEN {
-        let mut buf = [0u8; 16];
-        for (index, slot) in buf.iter_mut().enumerate() {
-            *slot = hook
-                .get(recipient_end + index as u32)
-                .unwrap_or_else(|| panic_with_error!(e, SettlementError::InvalidFeePayload));
-        }
-        let value = i128::from_be_bytes(buf);
-        if value < 0 {
-            panic_with_error!(e, SettlementError::InvalidFeePayload);
-        }
-        value
+        read_fee(e, hook, recipient_end)
     } else {
         panic_with_error!(e, SettlementError::InvalidFeePayload);
     };
 
-    HookData { recipient, fee }
+    HookData {
+        recipient,
+        fee,
+        ramp: None,
+    }
 }
 
 #[cfg(test)]
