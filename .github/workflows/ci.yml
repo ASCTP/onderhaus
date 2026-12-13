@@ -20,6 +20,36 @@ jobs:
       - run: pnpm test
       - run: pnpm dashboard:build
 
+  # Tests and lints the Soroban contract with the toolchain pinned in
+  # contracts/rust-toolchain.toml, then builds the release wasm and prints its hash. The hash
+  # of a deployed contract is compared with this one, so a release can be traced to its source.
+  contract:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Test
+        run: cargo test --locked
+      - name: Lint
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Build the release wasm
+        run: cargo build --locked --release --target wasm32v1-none -p onderhaus-settlement
+      - name: Print the wasm hash
+        run: |
+          hash=$(sha256sum target/wasm32v1-none/release/onderhaus_settlement.wasm | cut -d" " -f1)
+          echo "wasm sha256: $hash"
+          echo "wasm sha256: $hash" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: onderhaus-settlement-wasm
+          path: contracts/target/wasm32v1-none/release/onderhaus_settlement.wasm
+
   # Brings up the whole compose stack and talks to it through the proxy, the way a visitor
   # would. The indexer points at the live testnet settlement contract, so this also checks
   # that the indexer container starts and reaches the Stellar RPC. It does not wait for

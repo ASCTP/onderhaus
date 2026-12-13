@@ -211,9 +211,12 @@ relayer's quote reports the fee as it stands now, the maximum, and the first led
 at which its share clears `RELAYER_MIN_PAYOUT`. `buildSettlementHook` accepts either a flat
 `fee` or a `ramp`, and checks the maximum against the contract ceiling before a burn exists.
 
-The testnet deployment used for the dashboard is
-`CARSIIMF4ERN5V2TTTQT4ACFFKJKKDZAD4RLV64B6D2I5S4UDFHPQN2R` with a 70/30 relayer/treasury
-split and a 500 bps maximum fee. The `settled` event carries the source domain and the CCTP
+The testnet deployments are
+`CARSIIMF4ERN5V2TTTQT4ACFFKJKKDZAD4RLV64B6D2I5S4UDFHPQN2R`, which accepts flat fee hooks, and
+`CBXAMABPHDUYGK2ELSNYE5L4EYO3LZ6YOIX44MUBORAGRVX5KAABFJT6`, which accepts flat fee and fee ramp
+hooks. Both use a 70/30 relayer/treasury split and a 500 bps maximum fee. The second was built
+from the pinned toolchain and has the wasm hash
+`b4f7f3ab709673c9aad62f9fac5318e9106c32b9497bd96104c8e4746d629381`. The `settled` event carries the source domain and the CCTP
 nonce, which is what lets the indexer identify a settlement independently of the Stellar
 transaction that submitted it.
 

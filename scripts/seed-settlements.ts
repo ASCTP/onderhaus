@@ -14,6 +14,8 @@
  *   pnpm exec tsx scripts/seed-settlements.ts --contract C... --resume
  *   pnpm exec tsx scripts/seed-settlements.ts --contract C... --count 1 --burn-only
  *
+ * --ramp-seconds N burns with a fee ramp of N seconds instead of a flat fee, and the relay phase
+ * waits until the ramp pays the relayer at least the payout floor.
  * --burn-only stops after the burns and prints their hashes, to hand to another relayer such
  * as the HTTP endpoint.
  */
@@ -103,10 +105,16 @@ async function burnAll(
     readFlag("recipient") ?? Keypair.fromSecret(requiredEnv("STELLAR_BURNER_SECRET_KEY")).publicKey();
   // Built and checked before anything is burned. A hook the contract would reject cannot be
   // completed later, so the ceiling and the recipient are validated against the live contract.
+  const rampSeconds = Number(readFlag("ramp-seconds") ?? "0");
+  if (!Number.isInteger(rampSeconds) || rampSeconds < 0) {
+    throw new Error("--ramp-seconds must be a non-negative integer");
+  }
   const hookData = toHex(
     buildSettlementHook({
       recipient,
-      fee,
+      ...(rampSeconds > 0
+        ? { ramp: { maxFee: fee, start: BigInt(Math.floor(Date.now() / 1000)), durationSecs: rampSeconds } }
+        : { fee }),
       burn: { amount, sourceDecimals: ARC_TESTNET.usdcDecimals, maxFeeBps },
       disallowRecipients: [contractId, usdcContract],
     }),
@@ -221,7 +229,16 @@ async function main(): Promise<void> {
   let failed = 0;
   for (const hash of pending) {
     try {
-      const result = await relayer.relay(hash, ARC_DOMAIN);
+      // A fee ramp pays the relayer nothing at first, so wait until its share clears the floor.
+      const first = await relayer.quote(hash, ARC_DOMAIN);
+      if (first.profitableAt !== undefined) {
+        const waitMs = Number(first.profitableAt) * 1000 - Date.now();
+        if (waitMs > 0) {
+          process.stdout.write(`Waiting ${Math.ceil(waitMs / 1000)}s for the fee ramp of ${hash} to clear the payout floor.\n`);
+          await new Promise((resolve) => setTimeout(resolve, waitMs + 2_000));
+        }
+      }
+      const result = await relayer.settle(await relayer.quote(hash, ARC_DOMAIN));
       settled += 1;
       process.stdout.write(`Settled ${hash} in ${result.txHash}\n`);
     } catch (err) {
