@@ -213,10 +213,14 @@ at which its share clears `RELAYER_MIN_PAYOUT`. `buildSettlementHook` accepts ei
 
 The testnet deployments are
 `CARSIIMF4ERN5V2TTTQT4ACFFKJKKDZAD4RLV64B6D2I5S4UDFHPQN2R`, which accepts flat fee hooks, and
-`CBXAMABPHDUYGK2ELSNYE5L4EYO3LZ6YOIX44MUBORAGRVX5KAABFJT6`, which accepts flat fee and fee ramp
-hooks. Both use a 70/30 relayer/treasury split and a 500 bps maximum fee. The second was built
-from the pinned toolchain and has the wasm hash
-`b4f7f3ab709673c9aad62f9fac5318e9106c32b9497bd96104c8e4746d629381`. The `settled` event carries the source domain and the CCTP
+`CBOCIJB4EE54BZ6HGS6XFVCCRDJOCBIIJBHSQUFIUTLPTHIEKXTQ7U6D`, which accepts flat fee and fee ramp
+hooks. Both use a 70/30 relayer/treasury split and a 500 bps maximum fee. The second was
+deployed from the wasm that the `contract` CI job builds with the toolchain pinned in
+`contracts/rust-toolchain.toml`, and its hash is
+`3d4f0ae24da943896736bce3ea494e970a65455e3947a8ed89f978423b80b0c0`. The job prints the hash of
+each build, so a deployed contract can be matched to the commit that produced it. A build on
+another operating system produces a different hash from the same source, so the CI hash is the
+reference. The `settled` event carries the source domain and the CCTP
 nonce, which is what lets the indexer identify a settlement independently of the Stellar
 transaction that submitted it.
 
